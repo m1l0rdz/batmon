@@ -706,7 +706,11 @@
             : empty(
                 "Weekly capacity medians will appear as daily snapshots accumulate.",
               )) +
-          `<div class="notice"><strong>Long-term forecast: ${h.forecast_status === "ok" ? "trend passes the current quality gate" : "withheld"}</strong><p>${esc(h.forecast_reason || "Not enough stable observations to extrapolate reliably.")}</p><span class="muted">A withheld prediction does not erase an observed decline. Capacity estimates also move with calibration.</span></div><p class="note">For this MacBook Pro generation, Apple lists a 1,000-cycle design reference. Cycle count alone does not determine service need. Check macOS Battery Health for its assessment. <a href="https://support.apple.com/en-ie/102888" target="_blank" rel="noopener noreferrer">Apple cycle guidance</a> · <a href="https://support.apple.com/en-in/108376" target="_blank" rel="noopener noreferrer">Battery service guidance</a></p>${healthDiagnostics(h.diagnostics)}<h2>Actions independent of a forecast</h2>${recommendations(advice.recommendations)}`,
+          `<div class="notice"><strong>Long-term forecast: ${h.forecast_status === "ok" ? "trend passes the current quality gate" : "withheld"}</strong><p>${esc(h.forecast_reason || "Not enough stable observations to extrapolate reliably.")}</p><span class="muted">A withheld prediction does not erase an observed decline. Capacity estimates also move with calibration.</span></div>` +
+          (h.cycle_history?.length
+            ? `<h2>Charge cycle count</h2>${canvas("cycles", "Observed battery charge cycle count over time")}<p class="note">Cycle count reported by the battery gauge. One cycle is a cumulative 100% of battery capacity, not one charging session. Daily readings; missing days are gaps, and a drop may indicate a gauge reset or battery service.</p>`
+            : empty("Cycle count history will appear as daily snapshots accumulate.")) +
+          `<p class="note">For this MacBook Pro generation, Apple lists a 1,000-cycle design reference. Cycle count alone does not determine service need. Check macOS Battery Health for its assessment. <a href="https://support.apple.com/en-ie/102888" target="_blank" rel="noopener noreferrer">Apple cycle guidance</a> · <a href="https://support.apple.com/en-in/108376" target="_blank" rel="noopener noreferrer">Battery service guidance</a></p>${healthDiagnostics(h.diagnostics)}<h2>Actions independent of a forecast</h2>${recommendations(advice.recommendations)}`,
       )
     )
       return;
@@ -728,6 +732,25 @@
           },
         ],
         timeOptions("% of design"),
+      );
+    if (h.cycle_history?.length)
+      chart(
+        "cycles",
+        [
+          {
+            label: "Observed cycle count",
+            data: series(
+              h.cycle_history.map((r) => ({
+                ts: Date.parse(r.day + "T12:00:00") / 1000,
+                cycle_count: r.cycle_count,
+              })),
+              "cycle_count",
+              2 * 86400,
+            ),
+            pointRadius: 2,
+          },
+        ],
+        timeOptions("Cycles", { beginAtZero: true }),
       );
   }
   function healthDiagnostics(d = {}) {

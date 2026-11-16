@@ -81,8 +81,9 @@ LIFETIME_FIELDS = ('lifetime_temp_min', 'lifetime_temp_max', 'lifetime_temp_avg'
 
 def health_summary(conn, now_ts):
     today = datetime.fromtimestamp(now_ts).date()
-    rows = [r for r in queries.health(conn)
-            if r['max_capacity_pct'] is not None and r['day'] <= today.isoformat()]
+    all_rows = [r for r in queries.health(conn)
+                if r['day'] <= today.isoformat()]
+    rows = [r for r in all_rows if r['max_capacity_pct'] is not None]
     latest = queries.health_now(conn) or {}
     recent = [r['max_capacity_pct'] for r in rows
               if (today - timedelta(days=6)).isoformat() <= r['day']]
@@ -119,6 +120,8 @@ def health_summary(conn, now_ts):
                 points=len(rows), span_days=pred.get('span_days', 0),
                 cycle_count=latest.get('cycle_count'),
                 weekly=[dict(day=d, capacity_pct=median(v)) for d, v in weekly.items()],
+                cycle_history=[dict(day=r['day'], cycle_count=r['cycle_count'])
+                               for r in all_rows if r['cycle_count'] is not None],
                 forecast_status=status, forecast_reason=reason,
                 latest_ts=latest.get('ts'),
                 recent_points=len(recent), previous_points=len(prior),
