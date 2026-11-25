@@ -157,6 +157,33 @@ def _table_cols(conn, name: str) -> set[str]:
     return {r[1] for r in conn.execute(f"PRAGMA table_info({name})").fetchall()}
 
 
+def install_started_ts(conn) -> int | None:
+    """Earliest recorded observation timestamp in this SQLite database."""
+    exact = []
+    for tbl, col in (("sessions", "started"), ("charger_sessions", "started"), ("battery_samples", "ts")):
+        if _has_table(conn, tbl):
+            val = conn.execute(f"SELECT MIN({col}) FROM {tbl}").fetchone()[0]
+            if val is not None:
+                exact.append(int(val))
+    min_exact = min(exact) if exact else None
+    min_hr = None
+    if _has_table(conn, "rollup_hourly_battery"):
+        val = conn.execute("SELECT MIN(hour) FROM rollup_hourly_battery").fetchone()[0]
+        if val is not None:
+            min_hr = int(val)
+    if min_exact is not None:
+        if min_hr is not None and min_hr < min_exact - 3600:
+            return min_hr
+        return min_exact
+    if min_hr is not None:
+        return min_hr
+    if _has_table(conn, "rollup_daily_battery"):
+        day = conn.execute("SELECT MIN(day) FROM rollup_daily_battery").fetchone()[0]
+        if day:
+            return int(datetime.strptime(day, "%Y-%m-%d").timestamp())
+    return None
+
+
 def sleep_windows_in_range(conn, start_ts: int, end_ts: int) -> list[dict]:
     if not _has_table(conn, "sleep_windows"):
         return []
@@ -195,8 +222,7 @@ def display_context_now(conn):
     return json.loads(row[0]) if row else None
 
 
-def classified_gaps(conn, timestamps, start_ts: int, end_ts: int, max_gap: int) -> list[dict]:
-    spans = find_unobserved_spans(timestamps, start_ts, end_ts, max_gap=max_gap)
+def _match_recorded_spans(conn, spans: list[dict], start_ts: int, end_ts: int) -> list[dict]:
     if not spans:
         return []
     recorded = []
@@ -211,9 +237,8 @@ def classified_gaps(conn, timestamps, start_ts: int, end_ts: int, max_gap: int) 
         s0, s1 = sp["start_ts"], sp["end_ts"]
         matched = None
         for r in recorded:
-            # Exact match or major overlap within minute rounding tolerance
             overlap = min(s1, r[1]) - max(s0, r[0])
-            if abs(r[0] - s0) <= 90 and abs(r[1] - s1) <= 90 or overlap >= 0.6 * sp["duration_sec"]:
+            if (abs(r[0] - s0) <= 90 and abs(r[1] - s1) <= 90) or overlap >= 0.6 * sp["duration_sec"]:
                 matched = r
                 break
         if matched is not None:
@@ -241,6 +266,43 @@ def classified_gaps(conn, timestamps, start_ts: int, end_ts: int, max_gap: int) 
     return out
 
 
+def classified_gaps(conn, timestamps, start_ts: int, end_ts: int, max_gap: int) -> list[dict]:
+    if end_ts <= start_ts:
+        return []
+    spans = find_unobserved_spans(timestamps, start_ts, end_ts, max_gap=max_gap)
+    return _match_recorded_spans(conn, spans, start_ts, end_ts)
+
+
+def _hourly_classified_gaps(conn, hour_rows: list[tuple[int, int | None]], win_start: int, now_ts: int, inst_ts: int | None) -> list[dict]:
+    eff_start = max(win_start, inst_ts) if inst_ts is not None else win_start
+    if now_ts <= eff_start:
+        return []
+    inst_hour = (inst_ts - inst_ts % 3600) if inst_ts is not None else win_start
+    floor_hour = max(win_start, inst_hour)
+    hrs = []
+    for h, obs_s in sorted(hour_rows, key=lambda x: x[0]):
+        if h + 3600 <= eff_start or h >= now_ts:
+            continue
+        avail = min(now_ts, h + 3600) - max(h, eff_start)
+        threshold = min(600, max(60, int(avail * 0.5)))
+        if obs_s is None or obs_s >= threshold:
+            hrs.append(h)
+    spans = []
+    if not hrs:
+        if inst_ts is not None and now_ts - eff_start > 3600:
+            spans.append({"start_ts": eff_start, "end_ts": now_ts, "duration_sec": now_ts - eff_start, "edge": True})
+        return _match_recorded_spans(conn, spans, eff_start, now_ts)
+    if hrs[0] > floor_hour and hrs[0] > eff_start:
+        spans.append({"start_ts": eff_start, "end_ts": hrs[0], "duration_sec": hrs[0] - eff_start, "edge": True})
+    for h0, h1 in zip(hrs, hrs[1:]):
+        if h1 > h0 + 3600:
+            spans.append({"start_ts": h0 + 3600, "end_ts": h1, "duration_sec": h1 - (h0 + 3600), "edge": False})
+    last_end = hrs[-1] + 3600
+    if now_ts > last_end + 90:
+        spans.append({"start_ts": last_end, "end_ts": now_ts, "duration_sec": now_ts - last_end, "edge": True})
+    return _match_recorded_spans(conn, spans, eff_start, now_ts)
+
+
 def source_segments_in_range(conn, start_ts: int, end_ts: int) -> list[dict]:
     if not _has_table(conn, "sessions"):
         return []
@@ -266,6 +328,7 @@ def source_segments_in_range(conn, start_ts: int, end_ts: int) -> list[dict]:
 
 
 def history(conn, rng: str, now_ts: int):
+    inst_ts = install_started_ts(conn)
     if rng == "24h":
         win_start = now_ts - 86400
         battery = [
@@ -305,14 +368,21 @@ def history(conn, rng: str, now_ts: int):
                 "SELECT ts FROM battery_samples WHERE ts >= ? ORDER BY ts", (win_start,)
             ).fetchall()
         ]
+        gap_floor = max(win_start, inst_ts) if inst_ts is not None else win_start
+        gaps = (
+            classified_gaps(conn, [t for t in raw_ts if t >= gap_floor], gap_floor, now_ts, max_gap=90)
+            if inst_ts is not None and now_ts > gap_floor
+            else []
+        )
         return {
             "window_start_ts": win_start,
             "window_end_ts": now_ts,
+            "install_started_ts": inst_ts,
             "resolution_sec": 60,
             "battery": battery,
             "components": components,
             "temperature": temperature,
-            "gaps": classified_gaps(conn, raw_ts, win_start, now_ts, max_gap=90),
+            "gaps": gaps,
             "sleep_windows": sleep_windows_in_range(conn, win_start, now_ts),
             "source_segments": source_segments_in_range(conn, win_start, now_ts),
         }
@@ -331,7 +401,16 @@ def history(conn, rng: str, now_ts: int):
         dict(
             zip(
                 ["ts", "soc_min", "soc_max", "watts", "temp_c", "max_temp_c", "on_battery_sec", "on_ac_sec"],
-                (r[0], r[1], r[2], r[3], r[10], r[15], r[13], r[14]),
+                (
+                    r[0],
+                    r[1],
+                    r[2],
+                    None if (r[13] is not None and r[14] is not None and (r[13] + r[14]) == 0) else r[3],
+                    r[10],
+                    r[15],
+                    r[13],
+                    r[14],
+                ),
             )
         )
         for r in rows
@@ -349,15 +428,45 @@ def history(conn, rng: str, now_ts: int):
         {"ts": r[0], "temp_c": r[10], "max_temp_c": r[15], "soc_temp_c": r[11], "ssd_temp_c": r[12]}
         for r in rows
     ]
-    hour_ts = [r[0] for r in rows]
+    hour_rows = [
+        (r[0], None if (r[13] is None and r[14] is None) else (r[13] or 0) + (r[14] or 0))
+        for r in rows
+    ]
+    cur_hour = now_ts - now_ts % 3600
+    if cur_hour >= win_start and (not hour_rows or hour_rows[-1][0] < cur_hour):
+        live_row = conn.execute(
+            "SELECT MIN(soc_pct), MAX(soc_pct), AVG(watts), AVG(temp_c), MAX(temp_c), COUNT(*)"
+            " FROM battery_samples WHERE ts >= ? AND ts <= ?",
+            (cur_hour, now_ts),
+        ).fetchone()
+        if live_row and live_row[5] > 0:
+            battery.append({
+                "ts": cur_hour,
+                "soc_min": live_row[0],
+                "soc_max": live_row[1],
+                "watts": live_row[2],
+                "temp_c": live_row[3],
+                "max_temp_c": live_row[4],
+                "on_battery_sec": None,
+                "on_ac_sec": None,
+            })
+            temperature.append({
+                "ts": cur_hour,
+                "temp_c": live_row[3],
+                "max_temp_c": live_row[4],
+                "soc_temp_c": None,
+                "ssd_temp_c": None,
+            })
+            hour_rows.append((cur_hour, None))
     return {
         "window_start_ts": win_start,
         "window_end_ts": now_ts,
+        "install_started_ts": inst_ts,
         "resolution_sec": 3600,
         "battery": battery,
         "components": components,
         "temperature": temperature,
-        "gaps": classified_gaps(conn, hour_ts, win_start, now_ts, max_gap=3600),
+        "gaps": _hourly_classified_gaps(conn, hour_rows, win_start, now_ts, inst_ts),
         "sleep_windows": sleep_windows_in_range(conn, win_start, now_ts),
         "source_segments": source_segments_in_range(conn, win_start, now_ts),
     }
@@ -481,6 +590,7 @@ def status(conn, now_ts: int):
             "last_sample_ts": last_sample,
             "last_powermetrics_ts": last_pm,
             "rollup_hourly_done": int(rolled[0]) if rolled else None,
+            "install_started_ts": install_started_ts(conn),
             "forecast": forecast(conn),
             "sensors": sensor_support(conn, now_ts),
             "now_ts": now_ts}

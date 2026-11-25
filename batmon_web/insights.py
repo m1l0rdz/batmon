@@ -110,6 +110,14 @@ def period_summary(conn, start, end):
     observed = (bat + ac) / 3600
     pack_wh = _nominal_wh_for_db(conn)
     efc_out = (energy_out / pack_wh) if (energy_out is not None and pack_wh and pack_wh > 0) else None
+    inst_ts = queries.install_started_ts(conn)
+    eff_start = max(start, inst_ts) if inst_ts is not None else start
+    since_inst_span = max(0, end - eff_start)
+    since_inst_cov = (
+        min(100.0, (bat + ac) / since_inst_span * 100.0)
+        if inst_ts is not None and since_inst_span > 0
+        else None
+    )
 
     sw = queries.sleep_windows_in_range(conn, start, end)
     rates = [w['pct_per_hour'] for w in sw if w.get('pct_per_hour') is not None]
@@ -137,6 +145,7 @@ def period_summary(conn, start, end):
     return dict(
         start_ts=start,
         end_ts=end,
+        install_started_ts=inst_ts,
         has_data=observed > 0,
         wh_in=energy_in if observed else None,
         wh_out=energy_out if observed else None,
@@ -147,6 +156,7 @@ def period_summary(conn, start, end):
         observed_h=observed,
         power_observed_h=power_obs_sec / 3600,
         coverage_pct=min(100.0, (bat + ac) / (end - start) * 100) if end > start else 0.0,
+        since_install_coverage_pct=since_inst_cov,
         pure_battery_h=pure_seconds / 3600,
         battery_only_watts=(
             pure_watt_seconds / pure_power_sec

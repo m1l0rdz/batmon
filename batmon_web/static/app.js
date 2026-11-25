@@ -105,6 +105,7 @@
   const journal = storedObject("journal");
   const acknowledged = storedObject("acknowledged");
   let careTracker = storedObject("careTracker");
+  let installEpoch = saved("installEpoch", null);
   if (!experiment || typeof experiment !== "object" || !Number.isFinite(experiment.start)) experiment = null;
 
   let reportData, reportExport = null;
@@ -352,6 +353,38 @@
           `<tr><td>${esc(a.app)}<span class="process-note">${esc(processNote(a.app))}</span></td><td class="num">${wh(a.attributed_wh)}</td>${showShare ? `<td class="num"><span class="bar-track"><span class="bar" style="width:${Math.max(0, Math.min(100, a.share_pct || 0))}%"></span></span>${num(a.share_pct, 1, "%")}</td>` : ""}</tr>`
       )
       .join("");
+  }
+
+  function syncInstallEpoch(installTs) {
+    if (!Number.isFinite(installTs) || installTs <= 0) return false;
+    if (installEpoch === installTs) return false;
+    const isFreshReset = installEpoch == null || installEpoch !== installTs;
+    if (isFreshReset) {
+      for (const k of Object.keys(journal)) {
+        if (installEpoch != null || journal[k] < installTs - 60) delete journal[k];
+      }
+      for (const k of Object.keys(acknowledged)) {
+        if (installEpoch != null || acknowledged[k] < installTs - 60) delete acknowledged[k];
+      }
+      for (const k of Object.keys(careTracker)) {
+        const ts = careTracker[k]?.adopted_ts;
+        if (installEpoch != null || (Number.isFinite(ts) && ts < installTs - 60)) delete careTracker[k];
+      }
+      if (installEpoch != null) {
+        chargerWidgets.resetLabels?.();
+        save("chargerLabels", {});
+      }
+      if (experiment && (installEpoch != null || experiment.start < installTs - 60)) {
+        experiment = null;
+        save("experiment", null);
+      }
+      save("journal", journal);
+      save("acknowledged", acknowledged);
+      save("careTracker", careTracker);
+    }
+    installEpoch = installTs;
+    save("installEpoch", installEpoch);
+    return true;
   }
 
   /* Local 7-day follow-up Care Tracker */
@@ -703,16 +736,25 @@
     bindAppsControls(d);
   }
 
-  function dailyChart(rows) {
+  function visibleDailyRows(rows, installTs) {
+    const list = rows || [];
+    if (!Number.isFinite(installTs) || !list.length) return list;
+    const minDay = new Date(installTs * 1000).toLocaleDateString("sv-SE");
+    const filtered = list.filter((r) => r.day >= minDay || r.observed_h > 0);
+    return filtered.length ? filtered : list;
+  }
+
+  function dailyChart(rows, installTs) {
+    const vis = visibleDailyRows(rows, installTs);
     chart(
       "daily",
       [
-        { label: "Battery out (Wh)", data: (rows || []).map((r) => (r.observed_h > 0 ? r.wh_out : null)) },
-        { label: "Battery in (Wh)", data: (rows || []).map((r) => (r.observed_h > 0 ? r.wh_in : null)) },
+        { label: "Battery out (Wh)", data: vis.map((r) => (r.observed_h > 0 ? r.wh_out : null)) },
+        { label: "Battery in (Wh)", data: vis.map((r) => (r.observed_h > 0 ? r.wh_in : null)) },
       ],
       { scales: { y: { beginAtZero: true, title: { display: true, text: "Wh" } } } },
       "bar",
-      (rows || []).map((r) => dayLabel(r.day))
+      vis.map((r) => dayLabel(r.day))
     );
   }
 
@@ -1170,6 +1212,17 @@
     ];
 
     const meta = d.export_meta || {};
+    const instTs = p.install_started_ts ?? meta.install_started_ts;
+    const isFreshInWindow = Number.isFinite(instTs) && instTs > (p.start_ts || 0);
+    const activeCovPct = isFreshInWindow && p.since_install_coverage_pct != null ? p.since_install_coverage_pct : p.coverage_pct;
+    const activeCovTone = (activeCovPct || 0) >= 50 ? "ok" : (activeCovPct || 0) >= 15 ? "info" : "warn";
+    const covPillText = isFreshInWindow
+      ? `${num(p.observed_h, 1)} h collected since install (${num(activeCovPct, 1)}% observed; ${num(p.coverage_pct, 1)}% of ${daysNum}d)`
+      : `${num(p.observed_h, 1)} h of ${windowHours} h collected (${num(p.coverage_pct, 1)}% observed)`;
+    const spanPillText = isFreshInWindow
+      ? `Fresh install: ${tsLabel(instTs)} to ${tsLabel(p.end_ts)}`
+      : `${tsLabel(p.start_ts)} to ${tsLabel(p.end_ts)}`;
+    const methodLabel = meta.method_version === "legacy_v1" ? "v6 hourly rollups" : meta.method_version;
 
     if (
       !paint(
@@ -1179,9 +1232,9 @@
             <p class="eyebrow">Unified battery report</p>
             <h1>Your ${periodLabel} battery report</h1>
             <div class="coverage-strip">
-              <span class="pill ${covTone}">${num(p.observed_h, 1)} h of ${windowHours} h collected (${num(p.coverage_pct, 1)}% observed)</span>
-              <span class="pill">${esc(tsLabel(p.start_ts))} to ${esc(tsLabel(p.end_ts))}</span>
-              ${meta.method_version ? `<span class="pill info">Method: ${esc(meta.method_version)}</span>` : ""}
+              <span class="pill ${activeCovTone}">${esc(covPillText)}</span>
+              <span class="pill">${esc(spanPillText)}</span>
+              ${methodLabel ? `<span class="pill info">Rollups: ${esc(methodLabel)}</span>` : ""}
             </div>
           </div>
           <div>
@@ -1225,7 +1278,7 @@
         "Print dialog requested. If your browser does not open it, open this page in Safari or Chrome and use Print.";
     });
     timelineWidgets.bind(d.timeline || { battery: [] }, { range: ranges.report, showDetailLanes: false });
-    if (p.has_data) dailyChart(p.daily);
+    if (p.has_data) dailyChart(p.daily, instTs);
   }
 
   const renderers = {
@@ -1337,6 +1390,7 @@
       $("#live").classList.toggle("down", !ok);
       $("#stale").hidden = ok;
       sensors = s.sensors || {};
+      if (s.install_started_ts != null) syncInstallEpoch(s.install_started_ts);
       json("/api/anomalies?since=0")
         .then((d) => updateAnomalyBadge(anomalyGroups(d, "24h")))
         .catch(() => {});

@@ -374,7 +374,15 @@
         await Promise.all(tasks);
       }
 
-      return { markup, bind, verdictPairHtml, title, setup };
+      function resetLabels() {
+        for (const k of Object.keys(labels)) delete labels[k];
+        selected = null;
+        a = null;
+        b = null;
+        message = "";
+      }
+
+      return { markup, bind, verdictPairHtml, title, setup, resetLabels };
     },
   };
 })();

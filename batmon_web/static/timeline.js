@@ -354,13 +354,17 @@
         const obsMax = Math.max(...allTs);
         const winMin = Number.isFinite(data.window_start_ts) ? data.window_start_ts : obsMin;
         const winMax = Number.isFinite(data.window_end_ts) ? data.window_end_ts : obsMax;
+        const effWinMin =
+          Number.isFinite(data.install_started_ts) && data.install_started_ts > winMin
+            ? Math.min(obsMin, data.install_started_ts)
+            : winMin;
 
         const boundsFor = (mode) =>
           mode === "data" && obsMax > obsMin
             ? [obsMin, obsMax]
             : mode === "data" && obsMax === obsMin
               ? [obsMin - 300, obsMax + 300]
-              : [winMin, winMax > winMin ? winMax : obsMax + 60];
+              : [effWinMin, winMax > effWinMin ? winMax : obsMax + 60];
 
         const [initMin, initMax] = boundsFor(zoomMode);
 
