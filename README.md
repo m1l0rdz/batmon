@@ -47,19 +47,15 @@ The Health view also checks short-term capacity predictions against later histor
 
 ## Small in the menu bar. Detailed when you need it.
 
-Nine focused views take you from a quick glance to a deeper investigation.
+Five focused views take you from a quick glance to a full diagnostic report, with Dark, Light, Auto and Print themes.
 
 | View | What you can do |
 | :--- | :--- |
-| **Now** | Check charge, power, available sensors, your reserve and runtime goal. |
-| **Advisor** | Choose autonomy or battery care, track completed actions and compare a change. |
-| **History** | Align charge, power and temperature with a shared cursor, including keyboard control. |
-| **Apps** | Search estimated chip-energy rankings and explore recent battery/AC differences. |
-| **Energy** | Compare energy in and out, daily usage and how much time was actually observed. |
-| **Health** | Separate macOS health from raw sensor trends; inspect shifts and forecast accuracy. |
-| **Charging** | Review charging and holding periods, charge-level exposure and low-charge episodes. |
-| **Anomalies** | Group recurring observations, inspect their evidence and acknowledge what you reviewed. |
-| **Report** | Compare weeks or months, export JSON/CSV, or print through your browser. |
+| **Now** | Check charge, power, live charger verdicts, sensor temperatures, reserve and runtime goal. |
+| **Report** | Review your 7-, 30- or 90-day battery report with collection coverage up front, evidence-based care cards ("what to avoid" + 7-day local follow-up), standby sleep drain, dual charger verdicts, and redacted JSON/CSV/PDF exports. |
+| **Usage** | Inspect synchronized multi-lane charge, power, chip domains and temperature timelines with corroborated sleep/gap bands, plus sub-lenses for Apps, Standby Sleep, Energy Balance, Anomalies and A/B Experiments. |
+| **Health** | Compare macOS Battery Health against 7-day raw SMC capacity medians, pack-segmented history (`battery_id`), cycle counts, OS update pins, and collapsible cell-voltage/lifetime diagnostics. |
+| **Charging** | Evaluate every monitor, dock, MagSafe or USB-C PD setup on two independent axes - **1. Workload Support** (with `SystemLoad` headroom) and **2. Recharge Speed** - and compare labelled sessions under matched conditions. |
 
 A **Keep awake** switch is there for long-running work. It prevents idle sleep while leaving lid-close and manual sleep behavior intact. Native charge-limit status appears when macOS exposes it; Battery settings are one click away.
 
