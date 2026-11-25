@@ -1,14 +1,19 @@
 """Collection loops (design 5.1). One tick = 15s. Every 4th tick runs the
-powermetrics burst (60s cadence). Every step is individually wrapped:
-one failing iteration never kills the daemon."""
+powermetrics burst (60s cadence). Slow system_profiler steps are staggered onto
+separate ticks so they never stack onto powermetrics. Every step is individually
+wrapped: one failing iteration never kills the daemon."""
+from __future__ import annotations
+
 import json
 import logging
+import os
 import time
 
 from batmond import db as db_mod
 from batmond.anomalies import check as check_anomalies
 from batmond.attribution import attribute_minute
 from batmond.forecast import Forecaster, store as store_forecast
+from batmond.gap_tracker import GapTracker
 from batmond.parsers.assertions import parse_assert_awake
 from batmond.parsers.brightness import parse_brightness
 from batmond.parsers.ioreg_battery import parse_ioreg_battery
@@ -34,19 +39,32 @@ class Collector:
         self.tz = tz
         self.sessions = SessionTracker(conn)
         self.forecaster = Forecaster()
+        self.gap_tracker = GapTracker()
         self._tick_no = 0
         self._last_hour = None
         self._last_sample = None
+        self._display_ctx = None
         self._pm_fails = 0
         self._pm_skip_until = 0
         self._health_day = None
 
     def tick(self, now_ts: int) -> None:
+        prev_on_ac = self._last_sample.on_ac if self._last_sample is not None else None
+        if self._tick_no % 20 == 6 or self._display_ctx is None:
+            self._display_step(now_ts)
         self._battery_step(now_ts)
+        if (
+            self._last_sample is not None
+            and prev_on_ac is not None
+            and self._last_sample.on_ac != prev_on_ac
+            and self._tick_no % 20 != 6
+        ):
+            self._display_step(now_ts)
         if self._tick_no % 4 == 0:
             self._powermetrics_step(now_ts)
+        if self._tick_no % 20 == 2:
             self._devices_step(now_ts)
-        if self._tick_no % 20 == 0:
+        if self._tick_no % 20 == 10:
             self._radios_step(now_ts)
         if self._tick_no % 60 == 0:
             try:
@@ -71,6 +89,20 @@ class Collector:
             db_mod.set_state(self.conn, "connected_devices", json.dumps(devs))
         except Exception:
             log.exception("devices step failed")
+
+    def _display_step(self, now_ts):
+        fn = getattr(self.source, "display_context", None)
+        if fn is None:
+            self._display_ctx = {}
+            return
+        try:
+            ctx = fn() or {}
+            self._display_ctx = ctx
+            db_mod.set_state(self.conn, "display_context", json.dumps(dict(ctx, ts=now_ts)))
+        except Exception:
+            if self._display_ctx is None:
+                self._display_ctx = {}
+            log.exception("display context step failed")
 
     def _radios_step(self, now_ts):
         if self._last_sample and self._last_sample.on_ac:
@@ -118,21 +150,55 @@ class Collector:
                     log.exception("SMC battery read failed")
             brightness = parse_brightness(self.source.brightness_text())
             awake = parse_assert_awake(self.source.assertions_text())
+            disp = self._display_ctx or {}
+            clam_val = None if disp.get("clamshell") is None else int(bool(disp.get("clamshell")))
+            ext_val = None if "external_display" not in disp else int(bool(disp.get("external_display")))
             self.conn.execute(
                 "INSERT OR REPLACE INTO battery_samples(ts, soc_pct,"
                 " current_ma, voltage_mv, watts, is_charging, on_ac,"
-                " temp_c, brightness_pct, assert_awake)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?)",
+                " temp_c, brightness_pct, assert_awake, clamshell, ext_display)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (s.ts, s.soc_pct, s.current_ma, s.voltage_mv, s.watts,
                  int(s.is_charging), int(s.on_ac), s.temp_c, brightness,
-                 int(awake)))
+                 int(awake), clam_val, ext_val))
+            self.conn.execute("SAVEPOINT gap_sample")
+            try:
+                snap_fn = getattr(self.source, "clock_snapshot", None)
+                snap = snap_fn() if snap_fn is not None else None
+                if snap:
+                    self.gap_tracker.observe(
+                        self.conn, s,
+                        uptime_sec=snap.get("uptime_sec"),
+                        boot_ts=snap.get("boot_ts"),
+                        pid=snap.get("pid", os.getpid()),
+                    )
+                else:
+                    # Synthetic dry-run / fixture sources pass None for clock_snapshot;
+                    # advance synthetic uptime with sample.ts so non-sleep gaps classify cleanly.
+                    self.gap_tracker.observe(
+                        self.conn, s, uptime_sec=float(s.ts), boot_ts=1, pid=os.getpid()
+                    )
+            except Exception:
+                self.conn.execute("ROLLBACK TO gap_sample")
+                log.exception("gap tracker failed")
+            finally:
+                self.conn.execute("RELEASE gap_sample")
             cell_diagnostics.record(self.conn, s)
             # Optional charger telemetry cannot interrupt core battery collection.
             self.conn.execute('SAVEPOINT charger_sample')
             try:
                 observation = parse_charger(raw_battery)
-                observation['model'] = self.source.charger_model()
-                chargers.record(self.conn, s, observation, self.source.charge_policy())
+                model_fn = getattr(self.source, "charger_model", None)
+                if model_fn is not None:
+                    try:
+                        observation['model'] = model_fn(s.design_capacity_mah)
+                    except TypeError:
+                        observation['model'] = model_fn()
+                else:
+                    observation['model'] = {}
+                observation['display_context'] = disp
+                policy_fn = getattr(self.source, "charge_policy", None)
+                chargers.record(self.conn, s, observation, policy_fn() if policy_fn else {})
             except Exception:
                 self.conn.execute('ROLLBACK TO charger_sample')
                 log.exception('charger observation failed')
@@ -140,6 +206,7 @@ class Collector:
                 self.conn.execute('RELEASE charger_sample')
             db_mod.set_state(self.conn, "health_now", json.dumps({
                 "ts": s.ts, "cycle_count": s.cycle_count,
+                "design_cycle_count": s.design_cycle_count,
                 "max_capacity_pct": s.max_capacity_pct,
                 "design_capacity_mah": s.design_capacity_mah,
                 "raw_max_capacity_mah": s.raw_max_capacity_mah,

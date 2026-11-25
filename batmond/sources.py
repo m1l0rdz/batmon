@@ -7,9 +7,12 @@ from __future__ import annotations
 
 import subprocess
 import time
+from typing import Optional
 
+from batmond.gap_tracker import read_clock_snapshot
 from batmond.model_specs import lookup_model
 from batmond.parsers.charge_policy import read_policy
+from batmond.parsers.display_context import read_display_context
 from pathlib import Path
 
 from batmond.parsers.smc import read_battery_extras
@@ -75,6 +78,50 @@ class LiveSource:
     def smc_battery(self) -> dict:
         return read_battery_extras()
 
+    def display_context(self) -> dict:
+        return read_display_context()
+
+    def clock_snapshot(self) -> dict:
+        return read_clock_snapshot()
+
+    def health_meta(self) -> dict:
+        import json
+        meta: dict = {}
+        os_build = getattr(self, "_os_build", None)
+        if os_build is None:
+            try:
+                os_build = subprocess.check_output(
+                    ["/usr/bin/sw_vers", "-buildVersion"], timeout=3
+                ).decode().strip()
+                if os_build:
+                    self._os_build = os_build
+            except (OSError, subprocess.SubprocessError):
+                os_build = None
+        meta["os_build"] = os_build
+        model_info = self.charger_model()
+        meta["model_id"] = model_info.get("identifier")
+        try:
+            raw = subprocess.check_output(
+                ["/usr/sbin/system_profiler", "SPPowerDataType", "-json"],
+                timeout=6,
+                stderr=subprocess.DEVNULL,
+            ).decode("utf-8", errors="replace")
+            payload = json.loads(raw)
+            for row in payload.get("SPPowerDataType", []):
+                info = row.get("sppower_battery_health_info")
+                if not isinstance(info, dict):
+                    continue
+                cap = info.get("sppower_battery_health_maximum_capacity")
+                if cap is not None:
+                    val = float(str(cap).rstrip("%"))
+                    if 0 <= val <= 100:
+                        meta["macos_capacity_pct"] = val
+                meta["macos_condition"] = info.get("sppower_battery_health")
+                break
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError):
+            pass
+        return meta
+
 
 class FixtureSource:
     def charge_policy(self):
@@ -108,4 +155,13 @@ class FixtureSource:
 
     def smc_battery(self) -> dict:
         # The ioreg fixtures predate macOS 27.0 and carry LifetimeData.
+        return {}
+
+    def display_context(self) -> dict:
+        return {"clamshell": False, "external_display": False, "external_names": [], "internal_hz": 120.0}
+
+    def clock_snapshot(self) -> Optional[dict]:
+        return None
+
+    def health_meta(self) -> dict:
         return {}

@@ -1,13 +1,14 @@
 """Schema and connection helpers. batmond is the ONLY writer (open_rw);
 web/plugin/tests read via open_ro. Design doc section 6 + amendments D1-D4."""
+from __future__ import annotations
+
 import os
 import sqlite3
 
 from batmond.cell_diagnostics import DDL as DIAGNOSTICS_DDL
-
 from batmond.chargers import DDL as CHARGERS_DDL
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 DDL = """
 CREATE TABLE IF NOT EXISTS schema_version(v INTEGER NOT NULL);
@@ -22,7 +23,9 @@ CREATE TABLE IF NOT EXISTS battery_samples(
   on_ac          INTEGER NOT NULL,
   temp_c         REAL,
   brightness_pct REAL,
-  assert_awake   INTEGER
+  assert_awake   INTEGER,
+  clamshell      INTEGER,
+  ext_display    INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS app_energy(
@@ -51,7 +54,21 @@ CREATE TABLE IF NOT EXISTS rollup_hourly_battery(
   on_battery_sec INTEGER, on_ac_sec INTEGER,
   avg_brightness REAL,
   avg_cpu_mw REAL, avg_gpu_mw REAL, avg_ane_mw REAL, avg_package_mw REAL,
-  avg_temp_c REAL, avg_soc_temp_c REAL, avg_ssd_temp_c REAL
+  avg_temp_c REAL, avg_soc_temp_c REAL, avg_ssd_temp_c REAL,
+  rollup_version INTEGER,
+  power_observed_sec REAL,
+  temp_observed_sec REAL,
+  brightness_observed_sec REAL,
+  max_temp_c REAL,
+  ac_soc_lt80_sec REAL,
+  ac_soc_80_95_sec REAL,
+  ac_soc_ge95_sec REAL,
+  bat_soc_lt20_sec REAL,
+  bat_soc_lt10_sec REAL,
+  high_soc_warm_sec REAL,
+  hot_charge_sec REAL,
+  clamshell_ac_sec REAL,
+  ext_display_sec REAL
 );
 
 CREATE TABLE IF NOT EXISTS rollup_hourly_apps(
@@ -70,7 +87,21 @@ CREATE TABLE IF NOT EXISTS rollup_daily_battery(
   on_battery_sec INTEGER, on_ac_sec INTEGER,
   avg_brightness REAL,
   avg_cpu_mw REAL, avg_gpu_mw REAL, avg_ane_mw REAL, avg_package_mw REAL,
-  avg_temp_c REAL, avg_soc_temp_c REAL, avg_ssd_temp_c REAL
+  avg_temp_c REAL, avg_soc_temp_c REAL, avg_ssd_temp_c REAL,
+  rollup_version INTEGER,
+  power_observed_sec REAL,
+  temp_observed_sec REAL,
+  brightness_observed_sec REAL,
+  max_temp_c REAL,
+  ac_soc_lt80_sec REAL,
+  ac_soc_80_95_sec REAL,
+  ac_soc_ge95_sec REAL,
+  bat_soc_lt20_sec REAL,
+  bat_soc_lt10_sec REAL,
+  high_soc_warm_sec REAL,
+  hot_charge_sec REAL,
+  clamshell_ac_sec REAL,
+  ext_display_sec REAL
 );
 
 CREATE TABLE IF NOT EXISTS rollup_daily_apps(
@@ -94,7 +125,12 @@ CREATE TABLE IF NOT EXISTS battery_health_daily(
   day TEXT PRIMARY KEY,
   cycle_count INTEGER,
   max_capacity_pct REAL,
-  design_capacity_mah REAL
+  design_capacity_mah REAL,
+  battery_id TEXT,
+  os_build TEXT,
+  design_cycle_count INTEGER,
+  macos_capacity_pct REAL,
+  macos_condition TEXT
 );
 
 CREATE TABLE IF NOT EXISTS anomalies(
@@ -120,7 +156,62 @@ CREATE TABLE IF NOT EXISTS dark_wakes(
   reason TEXT,
   wh_drained REAL
 );
+
+CREATE TABLE IF NOT EXISTS gap_events(
+  start_ts INTEGER PRIMARY KEY,
+  end_ts INTEGER NOT NULL,
+  duration_sec INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  sleep_sec INTEGER,
+  soc_start REAL,
+  soc_end REAL,
+  detail_json TEXT
+);
+CREATE INDEX IF NOT EXISTS gap_events_end ON gap_events(end_ts);
+
+CREATE TABLE IF NOT EXISTS sleep_windows(
+  start_ts INTEGER PRIMARY KEY,
+  end_ts INTEGER NOT NULL,
+  wall_sec INTEGER NOT NULL,
+  sleep_sec INTEGER NOT NULL,
+  soc_start REAL NOT NULL,
+  soc_end REAL NOT NULL,
+  pct_per_hour REAL NOT NULL,
+  wh_est REAL,
+  dark_wake_count INTEGER DEFAULT 0,
+  top_reason TEXT
+);
+CREATE INDEX IF NOT EXISTS sleep_windows_end ON sleep_windows(end_ts);
 """
+
+_ROLLUP_V7_COLUMNS = (
+    ("avg_temp_c", "REAL"),
+    ("avg_soc_temp_c", "REAL"),
+    ("avg_ssd_temp_c", "REAL"),
+    ("rollup_version", "INTEGER"),
+    ("power_observed_sec", "REAL"),
+    ("temp_observed_sec", "REAL"),
+    ("brightness_observed_sec", "REAL"),
+    ("max_temp_c", "REAL"),
+    ("ac_soc_lt80_sec", "REAL"),
+    ("ac_soc_80_95_sec", "REAL"),
+    ("ac_soc_ge95_sec", "REAL"),
+    ("bat_soc_lt20_sec", "REAL"),
+    ("bat_soc_lt10_sec", "REAL"),
+    ("high_soc_warm_sec", "REAL"),
+    ("hot_charge_sec", "REAL"),
+    ("clamshell_ac_sec", "REAL"),
+    ("ext_display_sec", "REAL"),
+)
+
+
+def _ensure_columns(conn: sqlite3.Connection, table: str, columns: tuple[tuple[str, str], ...]) -> None:
+    existing = {r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    if not existing:
+        return
+    for col, col_type in columns:
+        if col not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {col_type}")
 
 
 def open_rw(path: str) -> sqlite3.Connection:
@@ -137,34 +228,29 @@ def open_rw(path: str) -> sqlite3.Connection:
     else:
         current_v = v_row[0]
 
-    if current_v < 2:
-        # Vestigial kind column migration removed
-        conn.execute("UPDATE schema_version SET v=2")
-        
-    if current_v < 3:
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS dark_wakes(ts INTEGER, duration_sec INTEGER, reason TEXT, wh_drained REAL)"
-        )
-        conn.execute("UPDATE schema_version SET v=3")
-
     if current_v < 4:
-        conn.execute("ALTER TABLE component_power ADD COLUMN soc_temp_c REAL")
-        conn.execute("ALTER TABLE component_power ADD COLUMN ssd_temp_c REAL")
-        conn.execute("ALTER TABLE rollup_hourly_battery ADD COLUMN avg_temp_c REAL")
-        conn.execute("ALTER TABLE rollup_hourly_battery ADD COLUMN avg_soc_temp_c REAL")
-        conn.execute("ALTER TABLE rollup_hourly_battery ADD COLUMN avg_ssd_temp_c REAL")
-        conn.execute("ALTER TABLE rollup_daily_battery ADD COLUMN avg_temp_c REAL")
-        conn.execute("ALTER TABLE rollup_daily_battery ADD COLUMN avg_soc_temp_c REAL")
-        conn.execute("ALTER TABLE rollup_daily_battery ADD COLUMN avg_ssd_temp_c REAL")
-        conn.execute("ALTER TABLE anomalies ADD COLUMN detail TEXT")
-        conn.execute("UPDATE schema_version SET v=4")
+        _ensure_columns(conn, "component_power", (("soc_temp_c", "REAL"), ("ssd_temp_c", "REAL")))
+        _ensure_columns(conn, "anomalies", (("detail", "TEXT"),))
 
-    if current_v < 5:
-        # Additive tables were created above. Never invent old cell readings.
-        conn.execute("UPDATE schema_version SET v=5")
-
-    if current_v < 6:
-        conn.execute("UPDATE schema_version SET v=6")
+    if current_v < 7:
+        _ensure_columns(conn, "battery_samples", (("clamshell", "INTEGER"), ("ext_display", "INTEGER")))
+        _ensure_columns(conn, "rollup_hourly_battery", _ROLLUP_V7_COLUMNS)
+        _ensure_columns(conn, "rollup_daily_battery", _ROLLUP_V7_COLUMNS)
+        _ensure_columns(
+            conn,
+            "battery_health_daily",
+            (
+                ("battery_id", "TEXT"),
+                ("os_build", "TEXT"),
+                ("design_cycle_count", "INTEGER"),
+                ("macos_capacity_pct", "REAL"),
+                ("macos_condition", "TEXT"),
+            ),
+        )
+        bhd_cols = {r[1] for r in conn.execute("PRAGMA table_info(battery_health_daily)").fetchall()}
+        if "battery_id" in bhd_cols:
+            conn.execute("UPDATE battery_health_daily SET battery_id='legacy' WHERE battery_id IS NULL")
+        conn.execute("UPDATE schema_version SET v=?", (SCHEMA_VERSION,))
 
     conn.commit()
     ensure_readable(path)
