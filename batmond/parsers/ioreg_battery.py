@@ -6,6 +6,7 @@ Temperature is hundredths of a degree C (verify NOTES.md).
 """
 from __future__ import annotations
 
+import hashlib
 import plistlib
 from dataclasses import dataclass
 from typing import Optional, Tuple
@@ -43,6 +44,8 @@ class BatterySample:
     lifetime_pack_min_mv: Optional[float] = None
     lifetime_cell_max_mv: Optional[float] = None
     lifetime_cell_min_mv: Optional[float] = None
+    design_cycle_count: Optional[int] = None
+    battery_serial_hash: Optional[str] = None
 
 
 def _num(value) -> Optional[float]:
@@ -83,6 +86,13 @@ def parse_ioreg_battery(raw: bytes, ts: int) -> BatterySample:
     lt_avg = lifetime.get("AverageTemperature")
     op_time = lifetime.get("TotalOperatingTime")
 
+    raw_design_cycles = d.get("DesignCycleCount9C") or battery_data.get("DesignCycleCount9C")
+    design_cycles = int(raw_design_cycles) if isinstance(raw_design_cycles, int) and not isinstance(raw_design_cycles, bool) and raw_design_cycles > 0 else None
+    raw_serial = d.get("Serial") or battery_data.get("Serial")
+    serial_hash = None
+    if isinstance(raw_serial, str) and raw_serial.strip() and raw_serial.strip().lower() not in ("0", "unknown", "n/a"):
+        serial_hash = hashlib.sha256(raw_serial.strip().encode("utf-8")).hexdigest()[:16]
+
     return BatterySample(
         ts=ts,
         soc_pct=float(d["CurrentCapacity"]),
@@ -106,4 +116,6 @@ def parse_ioreg_battery(raw: bytes, ts: int) -> BatterySample:
         lifetime_max_discharge_ma=_num(lifetime.get("MaximumDischargeCurrent")),
         lifetime_pack_max_mv=_num(lifetime.get("MaximumPackVoltage")),
         lifetime_pack_min_mv=_num(lifetime.get("MinimumPackVoltage")),
+        design_cycle_count=design_cycles,
+        battery_serial_hash=serial_hash,
     )

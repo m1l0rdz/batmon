@@ -8,6 +8,7 @@ from __future__ import annotations
 import subprocess
 import time
 
+from batmond.model_specs import lookup_model
 from batmond.parsers.charge_policy import read_policy
 from pathlib import Path
 
@@ -32,20 +33,18 @@ class LiveSource:
             self._policy_next = now + 60
         return self._policy
 
-    def charger_model(self):
+    def charger_model(self, design_capacity_mah: float | None = None):
         # Cache only a successful read; a failed sysctl is retried next tick.
-        if getattr(self, '_model', None) is not None:
-            return self._model
-        try:
-            model = subprocess.check_output(['/usr/sbin/sysctl', '-n', 'hw.model'], timeout=3).decode().strip()
-        except (OSError, subprocess.SubprocessError):
-            return {}
-        # Verified Apple model mapping; unknown models get no inferred wattage.
-        if model == 'Mac16,8':
-            self._model = dict(identifier=model,name='MacBook Pro 14-inch (M4 Pro, 2024)',fast_charge_reference_w=96)
-        else:
-            self._model = dict(identifier=model)
-        return self._model
+        raw_ident = getattr(self, '_model_id', None)
+        if raw_ident is None:
+            try:
+                raw_ident = subprocess.check_output(['/usr/sbin/sysctl', '-n', 'hw.model'], timeout=3).decode().strip()
+            except (OSError, subprocess.SubprocessError):
+                return {}
+            if not raw_ident:
+                return {}
+            self._model_id = raw_ident
+        return lookup_model(raw_ident, design_capacity_mah=design_capacity_mah)
 
     def powermetrics_burst(self) -> bytes:
         return subprocess.run(POWERMETRICS_CMD, capture_output=True,
@@ -81,7 +80,7 @@ class FixtureSource:
     def charge_policy(self):
         return {}
 
-    def charger_model(self):
+    def charger_model(self, design_capacity_mah: float | None = None):
         return {}
 
     def __init__(self, fixtures_dir: str):
