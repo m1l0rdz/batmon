@@ -17,12 +17,22 @@ def _fit(rows):
     return lambda day: intercept + slope * (day.toordinal() - origin)
 
 
-def diagnostics(conn, today):
+def diagnostics(conn, today, battery_id=None):
+    cols = {r[1] for r in conn.execute('PRAGMA table_info(battery_health_daily)').fetchall()}
+    if battery_id is not None and 'battery_id' in cols:
+        sql_rows = conn.execute(
+            "SELECT day,max_capacity_pct,cycle_count,design_capacity_mah "
+            "FROM battery_health_daily WHERE day <= ? AND COALESCE(battery_id, 'legacy') = ? ORDER BY day",
+            (today.isoformat(), battery_id),
+        ).fetchall()
+    else:
+        sql_rows = conn.execute(
+            'SELECT day,max_capacity_pct,cycle_count,design_capacity_mah '
+            'FROM battery_health_daily WHERE day <= ? ORDER BY day',
+            (today.isoformat(),),
+        ).fetchall()
     rows = [dict(day=date.fromisoformat(d), capacity=c, cycles=cy, design=de)
-            for d, c, cy, de in conn.execute(
-                'SELECT day,max_capacity_pct,cycle_count,design_capacity_mah '
-                'FROM battery_health_daily WHERE day <= ? ORDER BY day',
-                (today.isoformat(),))]
+            for d, c, cy, de in sql_rows]
     shifts = []
     for previous, current in zip(rows, rows[1:]):
         reasons = []

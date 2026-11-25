@@ -3,6 +3,7 @@ import json
 from datetime import datetime, timedelta
 from statistics import median
 
+from batmond.intervals import find_unobserved_spans
 from batmond.sessions import integrate
 from batmon_web.charge_policy import read_policy
 
@@ -146,41 +147,220 @@ def current_session(conn, now_ts):
             "wh": wh_out if kind == "battery" else wh_in}
 
 
+def _has_table(conn, name: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+    ).fetchone() is not None
+
+
+def _table_cols(conn, name: str) -> set[str]:
+    return {r[1] for r in conn.execute(f"PRAGMA table_info({name})").fetchall()}
+
+
+def sleep_windows_in_range(conn, start_ts: int, end_ts: int) -> list[dict]:
+    if not _has_table(conn, "sleep_windows"):
+        return []
+    rows = conn.execute(
+        "SELECT start_ts, end_ts, wall_sec, sleep_sec, soc_start, soc_end,"
+        " pct_per_hour, wh_est, dark_wake_count, top_reason"
+        " FROM sleep_windows WHERE end_ts >= ? AND start_ts <= ? ORDER BY start_ts DESC",
+        (start_ts, end_ts),
+    ).fetchall()
+    keys = [
+        "start_ts", "end_ts", "wall_sec", "sleep_sec", "soc_start", "soc_end",
+        "pct_per_hour", "wh_est", "dark_wake_count", "top_reason",
+    ]
+    return [dict(zip(keys, r)) for r in rows]
+
+
+def latest_sleep_window(conn):
+    if not _has_table(conn, "sleep_windows"):
+        return None
+    row = conn.execute(
+        "SELECT start_ts, end_ts, wall_sec, sleep_sec, soc_start, soc_end,"
+        " pct_per_hour, wh_est, dark_wake_count, top_reason"
+        " FROM sleep_windows ORDER BY end_ts DESC LIMIT 1"
+    ).fetchone()
+    if row is None:
+        return None
+    keys = [
+        "start_ts", "end_ts", "wall_sec", "sleep_sec", "soc_start", "soc_end",
+        "pct_per_hour", "wh_est", "dark_wake_count", "top_reason",
+    ]
+    return dict(zip(keys, row))
+
+
+def display_context_now(conn):
+    row = conn.execute("SELECT value FROM state WHERE key='display_context'").fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def classified_gaps(conn, timestamps, start_ts: int, end_ts: int, max_gap: int) -> list[dict]:
+    spans = find_unobserved_spans(timestamps, start_ts, end_ts, max_gap=max_gap)
+    if not spans:
+        return []
+    recorded = []
+    if _has_table(conn, "gap_events"):
+        recorded = conn.execute(
+            "SELECT start_ts, end_ts, duration_sec, kind, sleep_sec, soc_start, soc_end"
+            " FROM gap_events WHERE end_ts >= ? AND start_ts <= ? ORDER BY start_ts",
+            (start_ts, end_ts),
+        ).fetchall()
+    out = []
+    for sp in spans:
+        s0, s1 = sp["start_ts"], sp["end_ts"]
+        matched = None
+        for r in recorded:
+            # Exact match or major overlap within minute rounding tolerance
+            overlap = min(s1, r[1]) - max(s0, r[0])
+            if abs(r[0] - s0) <= 90 and abs(r[1] - s1) <= 90 or overlap >= 0.6 * sp["duration_sec"]:
+                matched = r
+                break
+        if matched is not None:
+            out.append({
+                "start_ts": s0,
+                "end_ts": s1,
+                "duration_sec": sp["duration_sec"],
+                "edge": sp["edge"],
+                "kind": matched[3],
+                "sleep_sec": matched[4],
+                "soc_start": matched[5],
+                "soc_end": matched[6],
+            })
+        else:
+            out.append({
+                "start_ts": s0,
+                "end_ts": s1,
+                "duration_sec": sp["duration_sec"],
+                "edge": sp["edge"],
+                "kind": "unclassified_gap",
+                "sleep_sec": None,
+                "soc_start": None,
+                "soc_end": None,
+            })
+    return out
+
+
+def source_segments_in_range(conn, start_ts: int, end_ts: int) -> list[dict]:
+    if not _has_table(conn, "sessions"):
+        return []
+    last = latest_sample(conn)
+    live_end = min(end_ts, last["ts"]) if last else end_ts
+    rows = conn.execute(
+        "SELECT kind, started, ended FROM sessions"
+        " WHERE started < ? AND COALESCE(ended, ?) > ? ORDER BY started, id",
+        (end_ts, live_end, start_ts),
+    ).fetchall()
+    out = []
+    label_map = {"battery": "battery", "charging": "charging", "full": "holding"}
+    for kind, started, ended in rows:
+        lo = max(start_ts, started)
+        hi = min(end_ts, ended if ended is not None else live_end)
+        if hi > lo:
+            out.append({
+                "start_ts": lo,
+                "end_ts": hi,
+                "state": label_map.get(kind, kind),
+            })
+    return out
+
+
 def history(conn, rng: str, now_ts: int):
     if rng == "24h":
-        battery = [dict(zip(["ts", "soc_pct", "watts", "assert_awake", "temp_c"], r))
-                   for r in conn.execute(
-                       "SELECT ts - ts % 60, AVG(soc_pct), AVG(watts), MAX(assert_awake), AVG(temp_c)"
-                       " FROM battery_samples WHERE ts >= ?"
-                       " GROUP BY ts - ts % 60 ORDER BY 1",
-                       (now_ts - 86400,))]
-        components = [dict(zip(
-            ["ts", "cpu_mw", "gpu_mw", "ane_mw", "package_mw", "soc_temp_c", "ssd_temp_c"], r))
+        win_start = now_ts - 86400
+        battery = [
+            dict(zip(["ts", "soc_pct", "watts", "assert_awake", "temp_c", "on_ac", "is_charging"], r))
+            for r in conn.execute(
+                "SELECT ts - ts % 60, AVG(soc_pct), AVG(watts), MAX(assert_awake),"
+                " AVG(temp_c), MAX(on_ac), MAX(is_charging)"
+                " FROM battery_samples WHERE ts >= ?"
+                " GROUP BY ts - ts % 60 ORDER BY 1",
+                (win_start,),
+            )
+        ]
+        components = [
+            dict(zip(["ts", "cpu_mw", "gpu_mw", "ane_mw", "package_mw", "soc_temp_c", "ssd_temp_c"], r))
             for r in conn.execute(
                 "SELECT ts_minute, cpu_mw, gpu_mw, ane_mw, package_mw, soc_temp_c, ssd_temp_c"
                 " FROM component_power WHERE ts_minute >= ?"
-                " ORDER BY ts_minute", (now_ts - 86400,))]
-        temp_by_min = {b["ts"]: b["temp_c"] for b in battery}
-        temperature = [{"ts": c["ts"], "soc_temp_c": c["soc_temp_c"],
-                        "ssd_temp_c": c["ssd_temp_c"],
-                        "temp_c": temp_by_min.get(c["ts"])} for c in components]
-        return {"battery": battery, "components": components,
-                "temperature": temperature}
-    days = 7 if rng == "7d" else 30
+                " ORDER BY ts_minute",
+                (win_start,),
+            )
+        ]
+        bat_temp = {b["ts"]: b["temp_c"] for b in battery}
+        comp_by_min = {c["ts"]: c for c in components}
+        all_temp_ts = sorted(set(bat_temp.keys()) | set(comp_by_min.keys()))
+        temperature = [
+            {
+                "ts": t_min,
+                "soc_temp_c": comp_by_min.get(t_min, {}).get("soc_temp_c"),
+                "ssd_temp_c": comp_by_min.get(t_min, {}).get("ssd_temp_c"),
+                "temp_c": bat_temp.get(t_min),
+            }
+            for t_min in all_temp_ts
+        ]
+        raw_ts = [
+            r[0]
+            for r in conn.execute(
+                "SELECT ts FROM battery_samples WHERE ts >= ? ORDER BY ts", (win_start,)
+            ).fetchall()
+        ]
+        return {
+            "window_start_ts": win_start,
+            "window_end_ts": now_ts,
+            "resolution_sec": 60,
+            "battery": battery,
+            "components": components,
+            "temperature": temperature,
+            "gaps": classified_gaps(conn, raw_ts, win_start, now_ts, max_gap=90),
+            "sleep_windows": sleep_windows_in_range(conn, win_start, now_ts),
+            "source_segments": source_segments_in_range(conn, win_start, now_ts),
+        }
+    days = {"7d": 7, "30d": 30, "90d": 90}[rng]
+    win_start = now_ts - days * 86400
+    rh_cols = _table_cols(conn, "rollup_hourly_battery")
+    max_t_expr = "max_temp_c" if "max_temp_c" in rh_cols else "avg_temp_c"
     rows = conn.execute(
         "SELECT hour, soc_min, soc_max, avg_watts, avg_cpu_mw, avg_gpu_mw,"
-        " avg_ane_mw, avg_package_mw, wh_in, wh_out, avg_temp_c, avg_soc_temp_c, avg_ssd_temp_c"
+        " avg_ane_mw, avg_package_mw, wh_in, wh_out, avg_temp_c, avg_soc_temp_c,"
+        f" avg_ssd_temp_c, on_battery_sec, on_ac_sec, {max_t_expr}"
         " FROM rollup_hourly_battery WHERE hour >= ? ORDER BY hour",
-        (now_ts - days * 86400,)).fetchall()
-    battery = [dict(zip(["ts", "soc_min", "soc_max", "watts", "temp_c"], (r[0], r[1], r[2], r[3], r[10])))
-               for r in rows]
-    components = [dict(zip(
-        ["ts", "cpu_mw", "gpu_mw", "ane_mw", "package_mw", "soc_temp_c", "ssd_temp_c"],
-        (r[0],) + r[4:8] + (r[11], r[12]))) for r in rows]
-    temperature = [{"ts": r[0], "temp_c": r[10], "soc_temp_c": r[11],
-                    "ssd_temp_c": r[12]} for r in rows]
-    return {"battery": battery, "components": components,
-            "temperature": temperature}
+        (win_start,),
+    ).fetchall()
+    battery = [
+        dict(
+            zip(
+                ["ts", "soc_min", "soc_max", "watts", "temp_c", "max_temp_c", "on_battery_sec", "on_ac_sec"],
+                (r[0], r[1], r[2], r[3], r[10], r[15], r[13], r[14]),
+            )
+        )
+        for r in rows
+    ]
+    components = [
+        dict(
+            zip(
+                ["ts", "cpu_mw", "gpu_mw", "ane_mw", "package_mw", "soc_temp_c", "ssd_temp_c"],
+                (r[0],) + r[4:8] + (r[11], r[12]),
+            )
+        )
+        for r in rows
+    ]
+    temperature = [
+        {"ts": r[0], "temp_c": r[10], "max_temp_c": r[15], "soc_temp_c": r[11], "ssd_temp_c": r[12]}
+        for r in rows
+    ]
+    hour_ts = [r[0] for r in rows]
+    return {
+        "window_start_ts": win_start,
+        "window_end_ts": now_ts,
+        "resolution_sec": 3600,
+        "battery": battery,
+        "components": components,
+        "temperature": temperature,
+        "gaps": classified_gaps(conn, hour_ts, win_start, now_ts, max_gap=3600),
+        "sleep_windows": sleep_windows_in_range(conn, win_start, now_ts),
+        "source_segments": source_segments_in_range(conn, win_start, now_ts),
+    }
 
 
 # Ranges served from raw app_energy (kept 48h) vs hourly rollups (90d).
@@ -307,12 +487,25 @@ def status(conn, now_ts: int):
 
 
 def health(conn):
-    return [dict(zip(["day", "cycle_count", "max_capacity_pct",
-                      "design_capacity_mah"], r))
-            for r in conn.execute(
-                "SELECT day, cycle_count, max_capacity_pct,"
-                " design_capacity_mah FROM battery_health_daily"
-                " ORDER BY day")]
+    cols = _table_cols(conn, "battery_health_daily")
+    bid_col = "COALESCE(battery_id, 'legacy')" if "battery_id" in cols else "'legacy'"
+    os_col = "os_build" if "os_build" in cols else "NULL"
+    dc_col = "design_cycle_count" if "design_cycle_count" in cols else "NULL"
+    mc_col = "macos_capacity_pct" if "macos_capacity_pct" in cols else "NULL"
+    mcond_col = "macos_condition" if "macos_condition" in cols else "NULL"
+    keys = [
+        "day", "cycle_count", "max_capacity_pct", "design_capacity_mah",
+        "battery_id", "os_build", "design_cycle_count",
+        "macos_capacity_pct", "macos_condition",
+    ]
+    return [
+        dict(zip(keys, r))
+        for r in conn.execute(
+            f"SELECT day, cycle_count, max_capacity_pct, design_capacity_mah,"
+            f" {bid_col}, {os_col}, {dc_col}, {mc_col}, {mcond_col}"
+            " FROM battery_health_daily ORDER BY day"
+        )
+    ]
 
 
 def charging(conn, now_ts=None):
@@ -438,11 +631,41 @@ def charging_habits(conn, now_ts: int) -> dict:
         "SELECT 1 FROM sessions WHERE kind='battery' AND started < ?"
         " AND COALESCE(ended, ?) > ? AND COALESCE(ended, ?) > started LIMIT 1",
         (now_ts, live_end, since, live_end)).fetchone() is not None
+    rh_cols = _table_cols(conn, "rollup_hourly_battery")
+    warm_h = hot_h = v2_ge95_h = bat_lt20_h = clamshell_ac_h = None
+    if "high_soc_warm_sec" in rh_cols:
+        exp_row = conn.execute(
+            "SELECT SUM(high_soc_warm_sec), SUM(hot_charge_sec), SUM(ac_soc_ge95_sec),"
+            " SUM(bat_soc_lt20_sec), SUM(clamshell_ac_sec)"
+            " FROM rollup_hourly_battery WHERE hour >= ? AND hour < ? AND COALESCE(rollup_version, 1) >= 2",
+            (since, now_ts),
+        ).fetchone()
+        if exp_row and any(v is not None for v in exp_row):
+            warm_h = (exp_row[0] or 0.0) / 3600.0
+            hot_h = (exp_row[1] or 0.0) / 3600.0
+            v2_ge95_h = (exp_row[2] or 0.0) / 3600.0
+            bat_lt20_h = (exp_row[3] or 0.0) / 3600.0
+            clamshell_ac_h = (exp_row[4] or 0.0) / 3600.0
+
+    manual_desk_cycles = 0
+    for s_start, s_end in conn.execute(
+        "SELECT soc_start, soc_end FROM sessions"
+        " WHERE kind='battery' AND started >= ? AND ended IS NOT NULL",
+        (now_ts - 14 * 86400,),
+    ):
+        if s_start is not None and s_end is not None and s_start >= 92 and s_end <= 35:
+            manual_desk_cycles += 1
+
     return {
         "window_days": 30,
         "full_pct_of_ac": full_sec / session_ac_sec * 100 if session_ac_sec else None,
-        "high_charge_h": full_sec / 3600,
-        "high_charge_basis": "noncharging_ac_segment_endpoints_ge_95",
+        "high_charge_h": v2_ge95_h if v2_ge95_h is not None else full_sec / 3600,
+        "high_charge_basis": "v2_linear_ac_ge_95" if v2_ge95_h is not None else "noncharging_ac_segment_endpoints_ge_95",
+        "high_soc_warm_h": warm_h,
+        "hot_charge_h": hot_h,
+        "bat_lt20_h": bat_lt20_h,
+        "clamshell_ac_h": clamshell_ac_h,
+        "manual_desk_cycles_14d": manual_desk_cycles,
         "ac_share_pct": ac_sec / total * 100 if total else None,
         "deep_discharges": low_charge_episodes(conn, since, now_ts) if has_battery_segments else None,
         "overnight_sessions": overnight,
@@ -498,10 +721,23 @@ def _prediction_coverage(rows):
 
 
 def health_prediction(conn):
-    """Robust linear trend over weekly median capacity observations."""
-    rows = conn.execute(
-        "SELECT day, max_capacity_pct FROM battery_health_daily"
-        " WHERE max_capacity_pct IS NOT NULL ORDER BY day").fetchall()
+    """Robust linear trend over weekly median capacity observations within the active battery series."""
+    cols = _table_cols(conn, "battery_health_daily")
+    if "battery_id" in cols:
+        latest_bid_row = conn.execute(
+            "SELECT COALESCE(battery_id, 'legacy') FROM battery_health_daily ORDER BY day DESC LIMIT 1"
+        ).fetchone()
+        active_bid = latest_bid_row[0] if latest_bid_row else "legacy"
+        rows = conn.execute(
+            "SELECT day, max_capacity_pct FROM battery_health_daily"
+            " WHERE max_capacity_pct IS NOT NULL AND COALESCE(battery_id, 'legacy') = ? ORDER BY day",
+            (active_bid,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT day, max_capacity_pct FROM battery_health_daily"
+            " WHERE max_capacity_pct IS NOT NULL ORDER BY day"
+        ).fetchall()
     coverage = _prediction_coverage(rows)
     if not rows:
         return {"status": "insufficient_data", **coverage, "weeks": 0}

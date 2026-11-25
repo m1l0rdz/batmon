@@ -71,6 +71,7 @@ def create_app(db_path: str,
             if sample is None:
                 raise HTTPException(503, "no data yet")
             now_ts = int(time.time())
+            chg_cur = chargers.overview(conn, now_ts, days=7).get("current")
             return {"sample": sample,
                     "staleness_sec": now_ts - sample["ts"],
                     "forecast": queries.forecast(conn),
@@ -79,6 +80,9 @@ def create_app(db_path: str,
                     "component": queries.latest_component(conn),
                     "health": queries.health_now(conn),
                     "devices": queries.connected_devices(conn),
+                    "display_context": queries.display_context_now(conn),
+                    "charger_current": chg_cur,
+                    "latest_sleep_window": queries.latest_sleep_window(conn),
                     "session": queries.current_session(conn, now_ts),
                     "awake": awake.is_on(),
                     "charge_limit": queries.charge_limit_status(conn, now_ts),
@@ -95,11 +99,11 @@ def create_app(db_path: str,
         return {"score": s["score"], "grade": s["grade"]}
 
     @app.get("/api/history")
-    def history(range: Literal["24h", "7d", "30d"] = "24h"):
+    def history(range: Literal["24h", "7d", "30d", "90d"] = "24h"):
         with db() as conn:
             now_ts = int(time.time())
             d = queries.history(conn, range, now_ts)
-            start = now_ts - {"24h": 1, "7d": 7, "30d": 30}[range] * 86400
+            start = now_ts - {"24h": 1, "7d": 7, "30d": 30, "90d": 90}[range] * 86400
             d['events'] = insights.power_events(conn, start, now_ts)
             return d
 
@@ -116,9 +120,9 @@ def create_app(db_path: str,
             return queries.energy(conn, range, int(time.time()))
 
     @app.get("/api/insights")
-    def insights_view(range: Literal["24h", "7d", "30d"] = "7d"):
+    def insights_view(range: Literal["24h", "7d", "30d", "90d"] = "7d"):
         with db() as conn:
-            return insights.overview(conn, int(time.time()), {"24h": 1, "7d": 7, "30d": 30}[range])
+            return insights.overview(conn, int(time.time()), {"24h": 1, "7d": 7, "30d": 30, "90d": 90}[range])
 
     @app.get("/api/status")
     def status():
@@ -205,12 +209,24 @@ def create_app(db_path: str,
         with db() as conn:
             return queries.charging_habits(conn, int(time.time()))
 
-    def advice_ctx(conn, now_ts, habits):
-        return {"habits": habits,
-                "top_apps": queries.apps(conn, "24h", now_ts),
-                "frequent_culprit": queries.frequent_culprit(conn),
-                "avg_brightness_7d": queries.avg_brightness_7d(conn, now_ts),
-                "charge_limit": queries.charge_limit_status(conn, now_ts)}
+    def advice_ctx(conn, now_ts, habits, analysis=None, charger_ov=None):
+        chg = charger_ov if charger_ov is not None else chargers.overview(conn, now_ts, days=30)
+        standby = (analysis or {}).get("current", {}).get("standby")
+        if standby is None:
+            sw = queries.sleep_windows_in_range(conn, now_ts - 30 * 86400, now_ts)
+            rates = [w["pct_per_hour"] for w in sw if w.get("pct_per_hour") is not None]
+            from statistics import median
+            standby = {"window_count": len(sw), "median_pct_per_h": median(rates) if rates else None}
+        return {
+            "habits": habits,
+            "top_apps": queries.apps(conn, "24h", now_ts),
+            "frequent_culprit": queries.frequent_culprit(conn),
+            "avg_brightness_7d": queries.avg_brightness_7d(conn, now_ts),
+            "charge_limit": queries.charge_limit_status(conn, now_ts),
+            "charger_patterns": chg.get("patterns") or [],
+            "standby": standby,
+            "health": (analysis or {}).get("health") or insights.health_summary(conn, now_ts),
+        }
 
     @app.get("/api/advisor")
     def advisor_view():
@@ -219,25 +235,28 @@ def create_app(db_path: str,
             habits = queries.charging_habits(conn, now_ts)
             score = advisor.compute_score(habits, queries.health(conn))
             ctx = advice_ctx(conn, now_ts, habits)
+            cards = advisor.care_cards(ctx)
             return {"score": score["score"], "grade": score["grade"],
                     "components": score["components"],
                     "available_weight": score["available_weight"],
                     "observed_h": score["observed_h"],
                     "score_kind": score["score_kind"],
-                    "recommendations": advisor.recommendations(ctx),
+                    "recommendations": cards,
+                    "care_cards": cards,
                     "habits": habits}
 
     @app.get("/api/report")
-    def report(range: Literal["7d", "30d"] = "7d"):
+    def report(range: Literal["7d", "30d", "90d"] = "7d"):
         with db() as conn:
             now_ts = int(time.time())
+            days = {"7d": 7, "30d": 30, "90d": 90}[range]
             d = {}
             habits = queries.charging_habits(conn, now_ts)
             s = advisor.compute_score(habits, queries.health(conn))
             d["score"] = s["score"]
             d["grade"] = s["grade"]
             d["score_kind"] = s["score_kind"]
-            d["analysis"] = insights.overview(conn, now_ts, 7 if range == '7d' else 30)
+            d["analysis"] = insights.overview(conn, now_ts, days)
             p = d['analysis']['current']
             # Legacy summary fields now describe exactly the selected window.
             for key in ('wh_in', 'wh_out', 'on_battery_h', 'on_ac_h'):
@@ -246,8 +265,33 @@ def create_app(db_path: str,
             d['until_ts'] = p['end_ts']
             d['top_apps'] = insights.report_apps(conn, p['start_ts'], p['end_ts'])
             d.update(insights.report_context(conn, p['start_ts'], p['end_ts']))
-            d["recommendations"] = advisor.recommendations(
-                advice_ctx(conn, now_ts, habits))
+            chg_ov = chargers.overview(conn, now_ts, days=days)
+            ctx = advice_ctx(conn, now_ts, habits, analysis=d["analysis"], charger_ov=chg_ov)
+            cards = advisor.care_cards(ctx)
+            d["recommendations"] = cards
+            d["care_cards"] = cards
+            tl = queries.history(conn, range, now_ts)
+            tl["events"] = insights.power_events(conn, tl["window_start_ts"], now_ts)
+            d["timeline"] = tl
+            d["charger_setups"] = {
+                "available": chg_ov.get("available", False),
+                "current": chg_ov.get("current"),
+                "patterns": chg_ov.get("patterns") or [],
+                "sessions": (chg_ov.get("sessions") or [])[:50],
+                "days": days,
+            }
+            d["sleep_windows"] = p["standby"]["windows"]
+            tz_name = time.tzname[time.daylight] if time.daylight else time.tzname[0]
+            d["export_meta"] = {
+                "range": range,
+                "generated_ts": now_ts,
+                "timezone": tz_name,
+                "method_version": p.get("rollup_version_mix", "v2"),
+                "coverage_pct": p.get("coverage_pct", 0.0),
+                "observed_h": p.get("observed_h", 0.0),
+                "battery_id": d["analysis"]["health"].get("battery_id", "legacy"),
+                "redacted_identifiers": True,
+            }
             return d
 
     @app.get("/api/anomalies")
