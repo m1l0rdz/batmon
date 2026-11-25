@@ -1,10 +1,13 @@
 """Session = maximal run of samples with one power source (design 5.1, D1).
 Gap > 90s (sleep/daemon stop) closes at the gap; honest holes, no
 interpolation. wh is computed at close time by integrating battery_samples."""
+from __future__ import annotations
 
 import json
 
-GAP_SEC = 90
+from batmond.intervals import MAX_GAP_SEC, integrate_samples
+
+GAP_SEC = MAX_GAP_SEC
 
 # A dark wake is only worth surfacing when the sleep gap lost an ABNORMAL
 # amount of charge. Healthy standby is ~1-2% per 8h; below this percent the
@@ -21,26 +24,23 @@ def classify(on_ac: bool, is_charging: bool) -> str:
 
 
 def integrate(conn, t0: int, t1: int):
-    """Integrate signed watts over [t0, t1]. Returns
-    (wh_in, wh_out, on_battery_sec, on_ac_sec). dt per consecutive pair
-    capped at GAP_SEC."""
+    """Integrate signed watts over [t0, t1] using clipped valid segments.
+    Returns (wh_in, wh_out, on_battery_sec, on_ac_sec). Gaps > GAP_SEC and
+    source-change intervals contribute zero time and zero energy."""
+    if t1 <= t0:
+        return 0.0, 0.0, 0, 0
     rows = conn.execute(
-        "SELECT ts, watts, on_ac FROM battery_samples "
-        "WHERE ts >= ? AND ts <= ? ORDER BY ts", (t0, t1)).fetchall()
-    wh_in = wh_out = 0.0
-    bat_sec = ac_sec = 0
-    for (ts, watts, on_ac), (nts, _, _) in zip(rows, rows[1:]):
-        dt = min(nts - ts, GAP_SEC)
-        if watts is not None:
-            if watts > 0:
-                wh_in += watts * dt / 3600.0
-            else:
-                wh_out += -watts * dt / 3600.0
-        if on_ac:
-            ac_sec += dt
-        else:
-            bat_sec += dt
-    return wh_in, wh_out, bat_sec, ac_sec
+        "SELECT ts, on_ac, is_charging, watts, brightness_pct, soc_pct, temp_c "
+        "FROM battery_samples WHERE ts >= ? AND ts <= ? ORDER BY ts",
+        (t0 - GAP_SEC, t1 + GAP_SEC),
+    ).fetchall()
+    stats = integrate_samples(rows, t0, t1, max_gap=GAP_SEC)
+    return (
+        float(stats["wh_in"] or 0.0),
+        float(stats["wh_out"] or 0.0),
+        int(round(stats["on_battery_sec"])),
+        int(round(stats["on_ac_sec"])),
+    )
 
 
 class SessionTracker:

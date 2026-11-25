@@ -287,8 +287,10 @@ class Collector:
         day = day_key(now_ts, self.tz)
         if self._last_sample is not None and day != self._health_day:
             try:
+                meta_fn = getattr(self.source, "health_meta", None)
+                meta = meta_fn() if meta_fn is not None else {}
                 snapshot_health(self.conn, self._last_sample, now_ts,
-                                self.tz)
+                                self.tz, health_meta=meta)
                 self._health_day = day
             except Exception:
                 log.exception("health snapshot failed")

@@ -15,14 +15,19 @@ from bisect import bisect_right
 from collections import defaultdict
 import math
 
+from batmond.intervals import (
+    FIELDS,
+    MAX_GAP_SEC as MAX_GAP,
+    clip_segment as _clip,
+    positive_average as _positive_average,
+    valid_segments,
+)
 
 RETENTION_HOURS = 48
-MAX_GAP = 90
-FIELDS = ('watts', 'brightness_pct', 'soc_pct', 'temp_c')
 
 
 def _finite(value):
-    return value is not None and math.isfinite(value)
+    return value is not None and not isinstance(value, bool) and math.isfinite(value)
 
 
 def _segments(conn, start, end):
@@ -30,44 +35,7 @@ def _segments(conn, start, end):
         'SELECT ts,on_ac,is_charging,watts,brightness_pct,soc_pct,temp_c '
         'FROM battery_samples WHERE ts>=? AND ts<=? ORDER BY ts',
         (start - MAX_GAP, end + MAX_GAP)).fetchall()
-    result = []
-    for a, b in zip(rows, rows[1:]):
-        if not 0 < b[0] - a[0] <= MAX_GAP or a[1] != b[1]:
-            continue
-        segment = {'start': a[0], 'end': b[0], 'on_ac': bool(a[1]),
-                   'charging': bool(a[2] and b[2])}
-        for index, name in enumerate(FIELDS, 3):
-            segment[name] = (a[index], b[index])
-        clipped = _clip(segment, start, end)
-        if clipped:
-            result.append(clipped)
-    return result
-
-
-def _clip(segment, start, end):
-    lo, hi = max(start, segment['start']), min(end, segment['end'])
-    if hi <= lo:
-        return None
-    result = dict(segment, start=lo, end=hi)
-    duration = segment['end'] - segment['start']
-    for name in FIELDS:
-        a, b = segment[name]
-        if _finite(a) and _finite(b):
-            result[name] = (a + (b - a) * (lo - segment['start']) / duration,
-                            a + (b - a) * (hi - segment['start']) / duration)
-        else:
-            result[name] = (None, None)
-    return result
-
-
-def _positive_average(a, b):
-    """Mean positive part of a linear signal, including a zero crossing."""
-    if a >= 0 and b >= 0:
-        return (a + b) / 2
-    if a <= 0 and b <= 0:
-        return 0.0
-    positive = max(a, b)
-    return positive * positive / (2 * abs(b - a))
+    return valid_segments(rows, start, end, max_gap=MAX_GAP)
 
 
 def _stats(segments):
