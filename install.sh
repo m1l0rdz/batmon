@@ -22,9 +22,59 @@ if [ -x "$DAEMON_PY" ]; then
   }
 fi
 
-echo "== venv (web) =="
-python3 -m venv .venv
-.venv/bin/pip install -q -r requirements.txt
+echo "== venv (web & menu bar) =="
+choose_web_python() {
+  local cand real ver_ok
+  for cand in \
+    "$PROJECT_DIR/.venv/bin/python" \
+    "$HOME/.local/bin/python3.13" \
+    "$HOME/.local/bin/python3.12" \
+    "$HOME/.local/bin/python3" \
+    "/opt/homebrew/bin/python3" \
+    "/usr/local/bin/python3" \
+    "$(command -v python3 || true)"; do
+    [ -n "$cand" ] && [ -x "$cand" ] || continue
+    real="$("$cand" -c 'import os,sys; print(os.path.realpath(sys.executable))' 2>/dev/null || true)"
+    [ -n "$real" ] && [ -x "$real" ] || continue
+    case "$real" in
+      /tmp/*|/private/tmp/*|/var/folders/*|/private/var/folders/*)
+        # Never bind a LaunchAgent venv to a temporary directory wiped on reboot.
+        continue
+        ;;
+    esac
+    ver_ok="$("$real" -c 'import sys; print(int(sys.version_info >= (3, 10)))' 2>/dev/null || echo 0)"
+    if [ "$ver_ok" = "1" ]; then
+      echo "$real"
+      return 0
+    fi
+  done
+  return 1
+}
+
+WEB_PY="$(choose_web_python || true)"
+if [ -z "$WEB_PY" ] && command -v uv >/dev/null 2>&1; then
+  uv python install 3.13
+  WEB_PY="$(choose_web_python || true)"
+fi
+[ -n "$WEB_PY" ] || {
+  echo "Python 3.10+ in a permanent path is required for batmon-web (found only $(python3 -V 2>&1))."
+  echo "Install Python 3.11+ via Homebrew or uv ('uv python install 3.13') and rerun ./install.sh."
+  exit 1
+}
+echo "Using persistent web Python: $WEB_PY ($("$WEB_PY" -V 2>&1))"
+if [ ! -x .venv/bin/python ] || [ "$(.venv/bin/python -c 'import os,sys; print(os.path.realpath(sys.executable))' 2>/dev/null || true)" != "$WEB_PY" ]; then
+  rm -rf .venv
+  if command -v uv >/dev/null 2>&1; then
+    uv venv --python "$WEB_PY" .venv
+  else
+    "$WEB_PY" -m venv .venv
+  fi
+fi
+if [ -x .venv/bin/pip ]; then
+  .venv/bin/pip install -q -r requirements.txt
+elif command -v uv >/dev/null 2>&1; then
+  uv pip install --python .venv/bin/python -q -r requirements.txt
+fi
 
 # Logs live outside /tmp: macOS periodically deletes /tmp files, which lost
 # the web traceback once while the process still held the log open.
