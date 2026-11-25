@@ -1,6 +1,8 @@
 """Discharge/charge forecast (design 5.1): EMA over ~10-15 min of current
 draw + remaining raw mAh. Stored in state so readers never recompute.
 Charging estimate ignores taper near 100% - v1 approximation."""
+from __future__ import annotations
+
 import json
 
 from batmond.db import set_state

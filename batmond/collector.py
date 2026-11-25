@@ -78,7 +78,8 @@ class Collector:
     def _ipc_step(self) -> None:
         from batmond.ipc import process_commands
         try:
-            process_commands(self.conn)
+            spool_dir = os.path.join(os.path.dirname(self.db_path), "ipc") if self.db_path else None
+            process_commands(self.conn, spool_dir=spool_dir)
         except Exception:
             log.exception("ipc step failed")
 

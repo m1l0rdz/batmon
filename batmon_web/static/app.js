@@ -211,6 +211,7 @@
   const empty = (text) => `<p class="empty">${esc(text)}</p>`;
 
   let sensors = {};
+  let supportSummary = "";
   const unsupported = (key) => sensors[key] === "unsupported";
   const osLabel = () => `macOS ${sensors.os_version || "version"}`;
   const sensorValue = (value, key, digits, unit) =>
@@ -1266,6 +1267,9 @@
             ? `<h2>Daily observed energy</h2>${canvas("daily", "Daily battery charge and discharge for this report window")}`
             : empty("No completed hourly observations for this window.")) +
           `<h2>Most active apps in this window</h2><p class="note">${attributionNote}</p>${table(["App or process", "Estimated chip energy"], appRows(d.top_apps || [], false))}` +
+          (supportSummary
+            ? `<details class="evidence-details"><summary>Compatibility &amp; support summary (redacted for GitHub issues)</summary><pre class="note" style="white-space:pre-wrap;margin:8px 0">${esc(supportSummary)}</pre><p class="local-note">Contains zero app names, file paths, or hardware serial numbers.</p></details>`
+            : "") +
           `<p class="local-note">Methodology &amp; privacy: ${coverageNote} Timezone ${esc(meta.timezone || "local")}; active pack hash ${esc(meta.battery_id || "legacy")}; raw hardware serial numbers are never stored or exported.</p>`
       )
     ) {
@@ -1390,6 +1394,7 @@
       $("#live").classList.toggle("down", !ok);
       $("#stale").hidden = ok;
       sensors = s.sensors || {};
+      supportSummary = s.support_summary || "";
       if (s.install_started_ts != null) syncInstallEpoch(s.install_started_ts);
       json("/api/anomalies?since=0")
         .then((d) => updateAnomalyBadge(anomalyGroups(d, "24h")))

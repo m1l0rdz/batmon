@@ -3,6 +3,8 @@
 Low-load selection is an observational filter, not a relaxed-OCV test or a
 manufacturer fault threshold. Unverified resistance keys are not collected.
 """
+from __future__ import annotations
+
 import json
 import math
 

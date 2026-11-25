@@ -9,6 +9,8 @@ Within the gap window [t0, t1]:
 Not exact energy attribution - a ranked, deduped list of culprit processes.
 Returns [] on any failure; never raises (daemon loop must survive).
 """
+from __future__ import annotations
+
 import re
 import subprocess
 from collections import Counter

@@ -586,13 +586,34 @@ def status(conn, now_ts: int):
         "SELECT MAX(ts_minute) FROM component_power").fetchone()[0]
     rolled = conn.execute(
         "SELECT value FROM state WHERE key='rollup_hourly_done'").fetchone()
-    return {"heartbeat": int(hb[0]) if hb else None,
+    sv_row = conn.execute("SELECT v FROM schema_version").fetchone() if _has_table(conn, "schema_version") else None
+    schema_v = int(sv_row[0]) if sv_row and sv_row[0] is not None else None
+    sens = sensor_support(conn, now_ts)
+    inst_ts = install_started_ts(conn)
+    hb_ts = int(hb[0]) if hb else None
+    hb_age = (now_ts - hb_ts) if hb_ts is not None else None
+    chg_last_raw = get_state_val(conn, "charger_last")
+    model_id = "unknown"
+    if chg_last_raw:
+        try:
+            model_id = (json.loads(chg_last_raw).get("model") or {}).get("identifier") or "unknown"
+        except (ValueError, TypeError, AttributeError):
+            model_id = "unknown"
+    sens_txt = ", ".join(f"{k}={v}" for k, v in sens.items() if k != "os_version")
+    support_lines = [
+        f"batmon compatibility summary (redacted)",
+        f"macOS: {sens.get('os_version') or 'unknown'} | Model: {model_id} | Schema: v{schema_v or '?'}",
+        f"Collector heartbeat age: {f'{hb_age}s' if hb_age is not None else 'none'} | Sensors: {sens_txt}",
+    ]
+    return {"heartbeat": hb_ts,
             "last_sample_ts": last_sample,
             "last_powermetrics_ts": last_pm,
             "rollup_hourly_done": int(rolled[0]) if rolled else None,
-            "install_started_ts": install_started_ts(conn),
+            "install_started_ts": inst_ts,
+            "schema_version": schema_v,
+            "support_summary": "\n".join(support_lines),
             "forecast": forecast(conn),
-            "sensors": sensor_support(conn, now_ts),
+            "sensors": sens,
             "now_ts": now_ts}
 
 

@@ -61,9 +61,9 @@ A **Keep awake** switch is there for long-running work. It prevents idle sleep w
 
 ## Install
 
-**Built for Apple Silicon MacBooks.** Developed and checked on a MacBook Pro M4 Pro, including macOS 26.5 and 27.0. Other Apple Silicon/macOS combinations may expose different sensors and have not all been validated. Intel Macs are not supported.
+**Built for Apple Silicon MacBooks.** Developed and checked on MacBook Pro M4 Pro (`Mac16,8`) and M5 Pro (`Mac17,8`) across macOS 26.5 through 27.2, with reference profiles for MacBook Air and MacBook Pro `M1` through `M5`. Other Apple Silicon/macOS combinations may expose different sensors and degrade gracefully when a sensor is absent. Intel Macs are not supported.
 
-You need Git, a working `python3` with `venv` and `pip`, and Apple's Command Line Tools Python at `/usr/bin/python3` for the collector. If Command Line Tools are missing, run `xcode-select --install` and finish Apple's installer first.
+You need Git, a persistent Python `3.10+` installation (for example via Homebrew or `uv python install 3.13`) for the local web dashboard and menu bar app, and Apple's Command Line Tools Python at `/usr/bin/python3` for the system collector. If Command Line Tools are missing, run `xcode-select --install` and finish Apple's installer first.
 
 ```bash
 git clone https://github.com/m1l0rdz/batmon.git
@@ -77,10 +77,10 @@ Run the installer as your normal user. It requests administrator access for the 
 
 ### Your first few minutes
 
-1. **Open Now.** Check the first readings and choose your reserve.
-2. **Use your Mac normally.** A runtime range needs at least five minutes of continuous, usable battery observations.
-3. **Explore Apps and History.** Longer-range summaries appear after completed collection hours; health trends build with daily readings.
-4. **Return to Report.** Compare your own usage over time, with collection coverage shown beside the totals.
+1. **Open Now.** Check your first live readings, connected power source status, and choose your reserve.
+2. **Use your Mac normally.** A runtime range needs at least five minutes of continuous battery observations.
+3. **Explore Usage, Health and Charging.** Label your desk monitor, dock or travel adapter in **Charging** to track workload support and refill speed separately; longer-range summaries build automatically as collection hours complete.
+4. **Return to Report.** Review your 7-, 30- or 90-day report with collection coverage up front, evidence-based battery care actions, and local 7-day follow-up tracking.
 
 <details>
 <summary><strong>Updating and uninstalling</strong></summary>
@@ -124,9 +124,11 @@ Installation downloads Python dependencies. Optional guidance links open externa
 
 | Signal | Collection and scope |
 | :--- | :--- |
-| Battery charge, current and voltage | `ioreg` readings approximately every 15 seconds. |
+| Battery charge, current and voltage | `ioreg` (`AppleSmartBattery`) plus read-only `AppleSMC` cell/lifetime fallback every 15 seconds. |
+| Charger & USB-C PD telemetry | Negotiated `AdapterDetails`, `PowerTelemetryData` (`SystemLoad` & input W), and port detach counters, with raw serials SHA-256 hashed locally. |
+| Sleep & collection gaps | Kernel `CLOCK_UPTIME_RAW` + `kern.boottime` corroboration separating true Mac standby (`%/h`) from reboots and restarts without holding wake assertions. |
 | Chip and app activity | A short `powermetrics` sample each minute; app energy is allocated from relative Energy Impact. |
-| Battery condition | The macOS assessment, shown separately from the raw capacity/design ratio. |
+| Battery condition | The macOS assessment, shown alongside raw SMC capacity medians and segmented by active `battery_id`. |
 | History | Raw samples for 48 hours, hourly summaries for 90 days, daily summaries retained indefinitely. |
 
 Recent app source filters use estimated time alignment. Historical app summaries combine AC and battery. Chip and battery readings have different sampling intervals, so their difference cannot identify display, Wi-Fi or SSD consumption.

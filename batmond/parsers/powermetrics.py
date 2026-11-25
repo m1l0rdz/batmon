@@ -4,6 +4,8 @@ The burst is N concatenated XML plist documents separated by NUL bytes.
 KEY_* constants below are FIXTURE-VERIFIED (Task 1 step 3, NOTES.md).
 If a key is absent from the fixture, do not guess - fix the constant.
 """
+from __future__ import annotations
+
 import plistlib
 from dataclasses import dataclass, field
 from typing import Optional

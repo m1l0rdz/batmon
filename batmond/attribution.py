@@ -1,6 +1,8 @@
 """Attribution v1 (design 5.1): distribute measured package power across
 processes proportionally to energy-impact share within the same minute.
 Raw score AND attributed mWh both stored; UI labels numbers as attributed."""
+from __future__ import annotations
+
 from dataclasses import dataclass
 
 # Helper -> app mapping (design: hardcoded, extendable). Extend here.

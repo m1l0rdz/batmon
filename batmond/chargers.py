@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 
+from batmond.intervals import positive_average
+
 STRATA_MAX_GAP = 45
 SESSION_MAX_GAP = 90
 MAX_GAP = SESSION_MAX_GAP
@@ -76,9 +78,9 @@ def accumulate(m, prev, cur, dt, include_strata=True):
     watts, power, temp = (_mean(prev, cur, k) for k in ('watts', 'input_w', 'temp'))
     if watts is not None:
         m['battery_sec'] = m.get('battery_sec', 0) + dt
-        # Integrate positive/negative endpoint contributions separately.
-        m['battery_in_ws'] = m.get('battery_in_ws', 0) + (max(0, prev['watts']) + max(0, cur['watts'])) / 2 * dt
-        m['battery_out_ws'] = m.get('battery_out_ws', 0) + (max(0, -prev['watts']) + max(0, -cur['watts'])) / 2 * dt
+        # Integrate positive/negative endpoint contributions linearly across zero crossings.
+        m['battery_in_ws'] = m.get('battery_in_ws', 0) + positive_average(float(prev['watts']), float(cur['watts'])) * dt
+        m['battery_out_ws'] = m.get('battery_out_ws', 0) + positive_average(float(-prev['watts']), float(-cur['watts'])) * dt
     if power is not None:
         m['input_sec'] = m.get('input_sec', 0) + dt
         m['input_ws'] = m.get('input_ws', 0) + power * dt

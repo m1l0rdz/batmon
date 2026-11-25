@@ -6,6 +6,8 @@ serving until it lazily imports a stdlib module (e.g. `_strptime` on the first
 `datetime.strptime`), which then fails. Long-running batmon processes poll
 this and exit cleanly so launchd KeepAlive restarts them on the new install.
 """
+from __future__ import annotations
+
 import os
 
 

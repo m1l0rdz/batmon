@@ -1,4 +1,6 @@
 """assert_awake from `pmset -g assertions` system-wide summary."""
+from __future__ import annotations
+
 import re
 
 _RE = re.compile(r"^\s*PreventUserIdleDisplaySleep\s+(\d+)", re.MULTILINE)

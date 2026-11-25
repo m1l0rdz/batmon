@@ -57,17 +57,20 @@ class BatmonApp(rumps.App):
                 data = json.loads(response.read().decode("utf-8"))
 
             sample = data.get("sample") or {}
-            soc = sample.get("soc_pct") or 0
-            watts = sample.get("watts", 0.0)
+            soc = sample.get("soc_pct")
+            soc_int = int(soc) if soc is not None else 0
+            watts = sample.get("watts")
 
             awake_str = "☕ " if data.get("awake") else ""
-            icon_str = "^" if watts >= 0 else "v"
-            
             forecast = data.get("forecast") or {}
             f_mins = forecast.get("minutes")
             time_str = f" {f_mins // 60}:{f_mins % 60:02d}" if f_mins is not None else ""
 
-            self.title = f"{awake_str}{abs(watts):.1f}W {icon_str} {int(soc)}%{time_str}"
+            if watts is None:
+                self.title = f"{awake_str}--W {soc_int}%{time_str}"
+            else:
+                icon_str = "^" if watts >= 0 else "v"
+                self.title = f"{awake_str}{abs(watts):.1f}W {icon_str} {soc_int}%{time_str}"
 
             self.rebuild_menu(data)
 

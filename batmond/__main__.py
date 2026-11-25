@@ -1,6 +1,8 @@
 """batmond entry point. Production: launchd runs
 `/usr/bin/python3 -m batmond` (PYTHONPATH=/usr/local/libexec/batmon).
 Development/tests: --dry-run replays fixtures without root."""
+from __future__ import annotations
+
 import argparse
 import logging
 import logging.handlers

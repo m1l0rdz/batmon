@@ -262,6 +262,13 @@ def prune(conn, now_ts: int) -> None:
                  (hourly_cut,))
     conn.execute("DELETE FROM rollup_hourly_apps WHERE hour < ?",
                  (hourly_cut,))
+    existing_tables = {
+        r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+    }
+    if "gap_events" in existing_tables:
+        conn.execute("DELETE FROM gap_events WHERE end_ts < ?", (now_ts - 180 * 86400,))
+    if "sleep_windows" in existing_tables:
+        conn.execute("DELETE FROM sleep_windows WHERE end_ts < ?", (now_ts - 365 * 86400,))
     last_vac = get_state(conn, "last_vacuum")
     if last_vac is None or now_ts - int(last_vac) > VACUUM_EVERY_SEC:
         conn.execute("PRAGMA incremental_vacuum")

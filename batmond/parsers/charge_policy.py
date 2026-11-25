@@ -1,4 +1,6 @@
 """Read-only native charging policy. Keys verified on this Mac's archive."""
+from __future__ import annotations
+
 import plistlib
 
 

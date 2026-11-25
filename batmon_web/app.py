@@ -10,8 +10,9 @@ from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Literal
 
+from urllib.parse import urlparse
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -21,6 +22,20 @@ from batmon_web import advisor, insights, workbench
 from batmon_web.awake import AwakeManager
 
 STATIC = Path(__file__).parent / "static"
+ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost", "[::1]", "::1", "testserver"})
+CSP_POLICY = (
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; "
+    "frame-ancestors 'none'; base-uri 'self'"
+)
+
+
+def _host_only(raw_host: str) -> str:
+    h = raw_host.strip().lower()
+    if h.startswith("["):
+        end = h.find("]")
+        return h[: end + 1] if end != -1 else h
+    return h.split(":", 1)[0]
 
 
 class AwakeBody(BaseModel):
@@ -47,6 +62,28 @@ def create_app(db_path: str,
 
     app = FastAPI(title="batmon", lifespan=app_lifespan)
     recent_cache = {}
+
+    @app.middleware("http")
+    async def localhost_security_guard(request: Request, call_next):
+        raw_host = request.headers.get("host", "")
+        if raw_host and _host_only(raw_host) not in ALLOWED_HOSTS:
+            return JSONResponse({"detail": "forbidden host"}, status_code=403)
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            sec_site = request.headers.get("sec-fetch-site", "").lower()
+            if sec_site == "cross-site":
+                return JSONResponse({"detail": "cross-site request refused"}, status_code=403)
+            origin = request.headers.get("origin")
+            if origin is not None:
+                parsed = urlparse(origin)
+                origin_host = (parsed.hostname or "").lower()
+                if parsed.scheme != "http" or origin_host not in {"127.0.0.1", "localhost", "::1", "testserver"}:
+                    return JSONResponse({"detail": "cross-origin request refused"}, status_code=403)
+        response = await call_next(request)
+        response.headers.setdefault("Content-Security-Policy", CSP_POLICY)
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        return response
 
     @contextmanager
     def db():
@@ -334,18 +371,30 @@ def create_app(db_path: str,
         app: str
         action: Literal["pause", "resume", "kill"]
 
-    # Never signal batmon's own processes: `pkill -f` matches the whole command
-    # line, so a name like "Python" would otherwise SIGSTOP the web server and
-    # menu app themselves. Refuse anything that could hit our own stack.
+    # Never signal batmon's own processes or critical macOS GUI/session services:
+    # `pkill -f` matches the command line, so overly short names, slashes, or
+    # session daemons must be rejected before invoking pkill.
     SELF_GUARD = ("caffeinate", "uvicorn", "batmon", "batmond",
                   "python", "python3")
+    CRITICAL_MACOS_GUARD = frozenset({
+        "windowserver", "loginwindow", "finder", "dock", "systemuiserver",
+        "launchd", "kernel_task", "powerd", "securityd", "opendirectoryd",
+    })
 
     @app.post("/api/apps/action")
     def app_action(body: AppActionBody):
         sig = {"pause": "-STOP", "resume": "-CONT", "kill": "-TERM"}[body.action]
         name = body.app.strip()
         low = name.lower()
-        if not name or low in SELF_GUARD or any(g in low for g in SELF_GUARD):
+        if (
+            len(name) < 2
+            or len(name) > 120
+            or "/" in name
+            or any(ord(ch) < 32 for ch in name)
+            or low in SELF_GUARD
+            or low in CRITICAL_MACOS_GUARD
+            or any(g in low for g in SELF_GUARD)
+        ):
             raise HTTPException(400, "refusing to signal that process")
         # re.escape so regex metacharacters in a process name are matched
         # literally (a crafted name cannot broaden the `pkill -f` pattern).
@@ -366,10 +415,13 @@ def create_app(db_path: str,
                 raise HTTPException(400, "Invalid args for lpm")
         elif body.cmd == "auto_lpm_threshold":
             pct = body.args.get("pct")
-            if not isinstance(pct, int) or pct < 0 or pct > 100:
+            if not isinstance(pct, int) or isinstance(pct, bool) or pct < 0 or pct > 100:
                 raise HTTPException(400, "Invalid args for auto_lpm_threshold")
         from batmon_web.api_cmd import spool_command
-        filename = spool_command(body.cmd, body.args)
+        try:
+            filename = spool_command(body.cmd, body.args)
+        except OSError:
+            raise HTTPException(503, "IPC spool unavailable")
         return {"success": True, "spooled_file": filename}
 
     @app.get("/")
