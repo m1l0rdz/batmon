@@ -26,6 +26,7 @@ def _interpreter_replaced():
 API_URL = "http://127.0.0.1:8899/api/now"
 BATTERY_SETTINGS_URL = "http://127.0.0.1:8899/api/open_battery_settings"
 DASHBOARD_URL = "http://127.0.0.1:8899/"
+REPORT_URL = "http://127.0.0.1:8899/#report"
 AWAKE_URL = "http://127.0.0.1:8899/api/awake"
 CMD_URL = "http://127.0.0.1:8899/api/cmd"
 
@@ -152,9 +153,19 @@ class BatmonApp(rumps.App):
         if c and c.get("package_mw") is not None:
             self.menu.add(f"CPU {c.get('cpu_mw') or 0:.0f} - GPU {c.get('gpu_mw') or 0:.0f} - pkg {c.get('package_mw'):.0f} mW")
 
-        sc = data.get("score") or {}
-        if sc.get("score") is not None:
-            self.menu.add(f"Habits {sc['score']}/100 ({sc.get('grade', '')})")
+        chg = data.get("charger_current") or {}
+        if chg.get("on_ac"):
+            st_code = (chg.get("assessment") or {}).get("code")
+            wv = chg.get("workload_verdict") or {}
+            w_net = chg.get("watts")
+            if st_code == "policy_hold":
+                lvl = (data.get("charge_limit") or {}).get("level")
+                self.menu.add(f"AC: Holding at {lvl}% limit" if lvl is not None else "AC: Holding at charge limit")
+            elif st_code == "battery_assisting" or (w_net is not None and w_net < -1.0):
+                self.menu.add(f"AC: Battery assisting ({w_net or 0.0:.1f}W)")
+            elif wv.get("label"):
+                suffix = f" ({w_net:+.1f}W)" if w_net is not None else ""
+                self.menu.add(f"AC: {wv['label']}{suffix}")
 
         sess = data.get("session")
         if sess and sess.get("soc_now") is not None:
@@ -164,6 +175,11 @@ class BatmonApp(rumps.App):
             sign = "+" if delta >= 0 else "-"
             dur_mins = (sess.get("duration_sec") or 0) // 60
             self.menu.add(f"{kind_str} {self._fmt_minutes(dur_mins)} - {sign}{abs(delta):.0f}%")
+
+        sw = data.get("latest_sleep_window") or {}
+        if sw.get("pct_per_hour") is not None:
+            sleep_mins = int(round((sw.get("sleep_sec") or sw.get("wall_sec") or 0) / 60))
+            self.menu.add(f"Last sleep: {sw['pct_per_hour']:.2f}%/h over {self._fmt_minutes(sleep_mins)}")
 
         self.menu.add(rumps.separator)
 
@@ -201,6 +217,7 @@ class BatmonApp(rumps.App):
         self.menu.add(lpm_item)
 
         self.menu.add(rumps.separator)
+        self.menu.add(rumps.MenuItem("Open Battery Report", callback=self.open_report))
         self.menu.add(rumps.MenuItem("Open dashboard", callback=self.open_dashboard))
 
     def toggle_awake(self, sender):
@@ -220,6 +237,9 @@ class BatmonApp(rumps.App):
         except Exception:
             pass
         self.update_menu(None)
+
+    def open_report(self, _):
+        webbrowser.open(REPORT_URL)
 
     def open_dashboard(self, _):
         webbrowser.open(DASHBOARD_URL)
