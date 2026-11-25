@@ -1,32 +1,43 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="auto">
   <head>
     <meta charset="utf-8" />
-    <title>batmon - Battery workbench</title>
-    <meta name="description" content="A private battery workbench for this Mac: current power, useful experiments and observed battery trends.">
+    <title>batmon - Battery intelligence &amp; report</title>
+    <meta
+      name="description"
+      content="Private local battery telemetry, charger verdicts, standby sleep analysis and care tracking for Apple Silicon Macs."
+    />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <link rel="stylesheet" href="/static/dashboard.css?v=5" />
+    <script>
+      try {
+        var t = JSON.parse(localStorage.getItem("batmon.theme"));
+        if (t === "dark" || t === "light" || t === "auto") {
+          document.documentElement.dataset.theme = t;
+        }
+      } catch (_) {}
+    </script>
+    <link rel="stylesheet" href="/static/dashboard.css?v=7" />
   </head>
   <body>
     <a class="skip-link" href="#content">Skip to insights</a>
     <header>
       <div class="header-top">
-        <a href="/" class="brand">batmon <span>Battery workbench</span></a
-        ><span id="live" role="status"
-          ><span class="dot"></span><span id="livetext">Connecting</span></span
-        >
+        <a href="#now" class="brand">batmon <span>Apple Silicon battery telemetry</span></a>
+        <div class="header-meta">
+          <div class="theme-switch" role="group" aria-label="Color theme">
+            <button type="button" data-theme-mode="auto" aria-pressed="true">Auto</button>
+            <button type="button" data-theme-mode="dark" aria-pressed="false">Dark</button>
+            <button type="button" data-theme-mode="light" aria-pressed="false">Light</button>
+          </div>
+          <span id="live" role="status"><span class="dot"></span><span id="livetext">Connecting</span></span>
+        </div>
       </div>
       <nav id="tabs" aria-label="Battery views">
-        <button data-tab="now" class="active" aria-current="page">Now</button
-        ><button data-tab="advisor">Advisor</button
-        ><button data-tab="history">History</button
-        ><button data-tab="apps">Apps</button
-        ><button data-tab="energy">Energy</button
-        ><button data-tab="health">Health</button
-        ><button data-tab="charging">Charging</button
-        ><button data-tab="anomalies">
-          Anomalies <span id="anombadge"></span></button
-        ><button data-tab="report">Report</button>
+        <button data-tab="now" class="active" aria-current="page">Now</button>
+        <button data-tab="report">Report</button>
+        <button data-tab="usage">Usage <span id="anombadge"></span></button>
+        <button data-tab="health">Health</button>
+        <button data-tab="charging">Charging</button>
       </nav>
     </header>
     <div class="controls">
@@ -35,11 +46,8 @@
         <button id="cl-settings" type="button">Battery settings</button>
       </div>
       <div>
-        <label><input type="checkbox" id="awake" /> Keep awake</label
-        ><span class="muted"
-          >Prevents idle display and system sleep. Lid close and manual sleep
-          still work.</span
-        >
+        <label><input type="checkbox" id="awake" /> Keep awake</label>
+        <span class="muted">Prevents idle display and system sleep. Lid close and manual sleep still work.</span>
       </div>
       <span id="control-status" role="status"></span>
     </div>
@@ -48,12 +56,12 @@
     </div>
     <main id="content" tabindex="-1" aria-busy="true"></main>
     <footer>
-      W = power now. Wh = energy over time. Missing measurements are unknown.<br />Collected
-      locally on this Mac. Battery energy and estimated chip energy measure
-      different things.
+      W = power now. Wh = energy over time. Missing measurements remain explicit gaps and are never fabricated.<br />
+      Collected locally on this Mac (127.0.0.1). Battery pack energy and sampled chip energy measure different boundaries.
     </footer>
     <script src="/static/vendor/chart.umd.js"></script>
-    <script src="/static/chargers.js?v=2"></script>
-    <script src="/static/app.js?v=12"></script>
+    <script src="/static/timeline.js?v=1"></script>
+    <script src="/static/chargers.js?v=3"></script>
+    <script src="/static/app.js?v=13"></script>
   </body>
 </html>
