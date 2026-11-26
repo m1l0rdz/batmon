@@ -10,7 +10,7 @@
 
 <p align="center">
   Free, open-source battery monitoring with a native menu bar app and a local dashboard.<br>
-  App energy estimates. Runtime forecasts. Battery health history.<br>
+  App energy estimates. Runtime forecasts. Charger checks. Battery health history.<br>
   No account. No cloud service. No subscription.
 </p>
 
