@@ -102,6 +102,29 @@ To also **permanently delete the collected history**, use `./uninstall.sh --purg
 
 </details>
 
+<details>
+<summary><strong>Installer stopped with "Python 3.10+" or "Failed building wheel for pyobjc-core"</strong></summary>
+
+Both mean the only `python3` on the Mac is Apple's Xcode/Command Line Tools Python 3.9. It still runs the system collector, but the dashboard and menu bar app need Python 3.10 or newer. Installers from before this check reached `pip` and failed while compiling `pyobjc-core` with `-Wdefault-const-init-var-unsafe` errors.
+
+Install a newer Python with one of these options:
+
+```bash
+brew install python                                   # Homebrew
+# or the macOS installer from https://www.python.org/downloads/macos/
+# or uv:
+curl -LsSf https://astral.sh/uv/install.sh | sh && ~/.local/bin/uv python install 3.13
+```
+
+Then update and rerun the installer from the cloned folder. It replaces the old `.venv` automatically.
+
+```bash
+git pull --ff-only
+./install.sh
+```
+
+</details>
+
 ## Help test your MacBook
 
 Trying batmon on another Apple Silicon MacBook? [Share a compatibility report](https://github.com/m1l0rdz/batmon/issues/new?title=Compatibility%20report). Include your Mac model and chip, macOS version, whether installation succeeded, and any missing readings. A successful install is useful feedback too.

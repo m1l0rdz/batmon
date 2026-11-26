@@ -61,8 +61,15 @@ if [ -z "$WEB_PY" ] && command -v uv >/dev/null 2>&1; then
   WEB_PY="$(choose_web_python || true)"
 fi
 [ -n "$WEB_PY" ] || {
-  echo "Python 3.10+ in a permanent path is required for batmon-web (found only $(python3 -V 2>&1))."
-  echo "Install Python 3.11+ via Homebrew or uv ('uv python install 3.13') and rerun ./install.sh."
+  # Apple's Xcode/CLT python3 (3.9) is not enough: the web code needs 3.10+,
+  # and its old pip picks the yanked pyobjc-core 12.0 sdist, which fails to
+  # compile with current clang (-Wdefault-const-init-var-unsafe).
+  echo "batmon-web and the menu bar app need Python 3.10+ in a permanent location."
+  echo "Found only: $(python3 -V 2>&1) at $(command -v python3)"
+  echo "Install one of these, then rerun ./install.sh (an old .venv is replaced automatically):"
+  echo "  Homebrew:   brew install python"
+  echo "  python.org: https://www.python.org/downloads/macos/"
+  echo "  uv:         curl -LsSf https://astral.sh/uv/install.sh | sh && ~/.local/bin/uv python install 3.13"
   exit 1
 }
 echo "Using persistent web Python: $WEB_PY ($("$WEB_PY" -V 2>&1))"
